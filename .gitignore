@@ -5,6 +5,10 @@ logs/
 *.log
 *.pid
 
+# Python 运行产物（文档里的 fixtures 脚本会生成）
+__pycache__/
+*.pyc
+
 # 兜底：任何候选密钥文件
 **/*secret*
 **/*credential*
