@@ -7,7 +7,6 @@
 # 内容与 README「5. 客户端接入」保持一致，改动时两边一起改。
 #
 # 环境变量：
-#   SWITCHYARD_PORT         网关端口，默认 4000（与 bin/run-switchyard.sh 一致）
 #   SWITCHYARD_CONFIG_HINTS off 时完全不输出（bin/restart.sh 内部调 start.sh 时用）
 set -euo pipefail
 
@@ -15,7 +14,7 @@ if [ "${SWITCHYARD_CONFIG_HINTS:-on}" = "off" ]; then
   exit 0
 fi
 
-PORT="${SWITCHYARD_PORT:-4000}"
+PORT=4000
 BASE_URL="http://127.0.0.1:$PORT/v1"
 MODE="${1:-full}"
 

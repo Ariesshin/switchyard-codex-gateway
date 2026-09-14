@@ -25,7 +25,8 @@ brew install cliproxyapi
 cargo +1.96.1 install --locked switchyard-server --version 0.2.0
 ```
 
-Both executables are resolved from `PATH`; set `CLIPROXYAPI_BIN` / `SWITCHYARD_BIN` to use other paths.
+CLIProxyAPI is resolved from `PATH` (falling back to `/opt/homebrew/bin/cliproxyapi`); Switchyard
+defaults to `$HOME/.cargo/bin/switchyard-server`. Set `CLIPROXYAPI_BIN` / `SWITCHYARD_BIN` to use other paths.
 
 ---
 

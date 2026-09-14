@@ -21,7 +21,8 @@ brew install cliproxyapi
 cargo +1.96.1 install --locked switchyard-server --version 0.2.0
 ```
 
-两个可执行文件默认从 `PATH` 找；要指定别的路径就设 `CLIPROXYAPI_BIN` / `SWITCHYARD_BIN`。
+CLIProxyAPI 从 `PATH` 找（找不到时回退 `/opt/homebrew/bin/cliproxyapi`），Switchyard 默认用
+`$HOME/.cargo/bin/switchyard-server`；要指定别的路径就设 `CLIPROXYAPI_BIN` / `SWITCHYARD_BIN`。
 
 ---
 

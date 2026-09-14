@@ -8,7 +8,6 @@ PROJ="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENV_FILE="$PROJ/.env"
 ROUTES="$PROJ/routes.toml"
 SWITCHYARD_BIN="${SWITCHYARD_BIN:-$HOME/.cargo/bin/switchyard-server}"
-PORT="${SWITCHYARD_PORT:-4000}"
 
 [ -f "$ENV_FILE" ] || { echo "缺少 $ENV_FILE（从 .env.example 复制并填写）" >&2; exit 1; }
 [ -f "$ROUTES" ]   || { echo "缺少 $ROUTES" >&2; exit 1; }
@@ -30,5 +29,5 @@ export no_proxy="$NO_PROXY"
 exec "$SWITCHYARD_BIN" \
   --config "$ROUTES" \
   --host 127.0.0.1 \
-  --port "$PORT" \
+  --port 4000 \
   --routing-log-file "$PROJ/logs/routing.jsonl"
