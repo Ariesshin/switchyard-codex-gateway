@@ -173,18 +173,43 @@ Settings → Models → OpenAI API：
 ### Claude Code
 
 ```bash
-ANTHROPIC_BASE_URL=http://127.0.0.1:4000 ANTHROPIC_AUTH_TOKEN=local claude
+ANTHROPIC_BASE_URL=http://127.0.0.1:4000 ANTHROPIC_AUTH_TOKEN=local ANTHROPIC_MODEL=switchyard claude
 ```
 
-（走 `/v1/messages`，Anthropic 协议；`ANTHROPIC_AUTH_TOKEN` 只是占位，Switchyard 不校验。）
+已实测：`claude -p "只回答两个字：收到"` 返回 `收到`。走 `/v1/messages`（Anthropic 协议）；
+`ANTHROPIC_AUTH_TOKEN` 只是占位，Switchyard 不校验这个头。
 
 ### Codex CLI
 
+Codex CLI **不认 `OPENAI_BASE_URL`**（它的二进制里没有这个环境变量），必须走 `model_providers` 配置。
+为了不动你现有的 `~/.codex/config.toml`（里面是你的订阅登录态），用独立的 `CODEX_HOME`：
+
 ```bash
-OPENAI_BASE_URL=http://127.0.0.1:4000/v1 OPENAI_API_KEY=local codex
+mkdir -p ~/.codex-gateway && cat > ~/.codex-gateway/config.toml <<'EOF'
+model = "switchyard"
+model_provider = "localgw"
+
+[model_providers.localgw]
+name = "localgw"
+base_url = "http://127.0.0.1:4000/v1"
+env_key = "LOCAL_GW_KEY"
+wire_api = "responses"
+EOF
+
+CODEX_HOME=~/.codex-gateway LOCAL_GW_KEY=local codex exec -c sandbox_mode="read-only" \
+  -c approval_policy="never" "只回答两个字：收到"
 ```
 
-（走 `/v1/responses`，OpenAI Responses 协议。）
+已实测返回 `收到`。会打印一条 `Model metadata for switchyard not found` 的告警 —— 无害，
+因为 `switchyard` 是网关自己的路由名，不在 Codex 的模型目录里。
+
+想做成一个随时可用的别名：
+
+```bash
+alias codex-gw='CODEX_HOME=$HOME/.codex-gateway LOCAL_GW_KEY=local codex'
+```
+
+（别名要写进 shell rc 是你自己的事 —— 部署过程刻意没有改任何 shell rc。）
 
 ### 脚本 / curl
 
@@ -414,3 +439,13 @@ RUST_LOG=switchyard_server=debug,libsy=debug ./bin/run-switchyard.sh
 
 13. **登录/首次配置类的一次性命令，别用 `nohup ... &`。** 它们会和常驻服务一样被回收。
     真正常驻的只有 launchd 管的两个服务（`bin/install-agents.sh`）。
+
+14. **Codex CLI 不认 `OPENAI_BASE_URL`。** 这是最容易踩的一个：它只从 `model_providers`
+    配置读 base URL，环境变量里没有这个开关。别按 OpenAI SDK 的习惯去设它，会静默连回官方端点。
+
+15. **`codex exec` 会打印 `Model metadata for switchyard not found`。** 因为 `switchyard`
+    是网关的路由名而不是真实模型名，Codex 的模型目录里当然没有。只是告警，不影响调用。
+
+16. **真实客户端的首轮请求几乎总是落到 efficient。** Claude Code 的系统提示约 24k tokens，
+    但里面没有任何 tool result，打分器无依据可判 → 弃权 → 回落到 `efficient_first`。
+    分层只在**工具跑起来之后**才真正开始起作用，第一轮落到便宜模型是设计如此，不是配置错了。
