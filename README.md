@@ -1,9 +1,25 @@
 # 本地 LLM 网关（CLIProxyAPI + Switchyard）
 
-把本机所有 AI 客户端收敛到一个入口，由路由层按任务在「便宜模型」和「强模型」之间自动决策。
+把一台 Mac 上所有 AI 客户端收敛到一个入口，由路由层按任务在「便宜模型」和「强模型」之间自动决策。
 
-本机 **没有 docker**，也没有装 Tailscale，且不允许开网络代理，所以服务栈用 **launchd / 后台进程**管理，
-不依赖容器；所有依赖都是本机已有的二进制（Homebrew + cargo）。
+这套部署面向 **macOS + Homebrew + cargo**：不用 Docker、不用容器编排，也不需要给上游配置网络代理，
+常驻交给系统自带的 **launchd**（`bin/install-agents.sh`），依赖全是本机已有的二进制。
+
+> 仓库只含**部署脚本、配置模板和运维笔记**，不含任何密钥，也不重新分发上游二进制。
+> 本项目是**非官方**的第三方部署方案，与文中提到的各家公司没有隶属或背书关系（见 §10）。
+> 本项目自身用 MIT 许可（见 `LICENSE`）；依赖的上游组件与各自的许可见 §9。
+
+**环境要求**
+
+```bash
+# 1) 网关：把订阅封装成 OpenAI 兼容端点（本项目验证过 7.3.0）
+brew install cliproxyapi
+
+# 2) 路由服务器：pre-1.0，本部署锁定 0.2.0（建议用 Rust 1.96.1 工具链编译）
+cargo +1.96.1 install --locked switchyard-server --version 0.2.0
+```
+
+两个可执行文件默认从 `PATH` 找；要指定别的路径就设 `CLIPROXYAPI_BIN` / `SWITCHYARD_BIN`。
 
 ---
 
@@ -61,7 +77,8 @@
 ## 2. 目录
 
 ```
-switchyard+codex/
+<项目根目录>/
+├── LICENSE                   # MIT
 ├── .env                      # 唯一的密钥存放处，权限 600，永不入库
 ├── .env.example              # 入库的模板（只有变量名）
 ├── routes.toml               # 路由部署文件：只有 api_key_env 变量名，不含密钥
@@ -72,7 +89,8 @@ switchyard+codex/
 │   ├── start.sh              # 启动服务栈
 │   ├── stop.sh               # 停止服务栈
 │   ├── restart.sh            # 重启服务栈（含单独重启 CLIProxyAPI）
-│   ├── status.sh             # 状态 + 健康检查
+│   ├── status.sh             # 状态 + 健康检查 + 客户端配置
+│   ├── config-hints.sh       # 客户端接入配置速查（start.sh / status.sh 复用）
 │   ├── logs.sh               # 看日志
 │   ├── run-cliproxyapi.sh    # CLIProxyAPI 启动包装（从 .env 读密钥）
 │   ├── run-switchyard.sh     # Switchyard 启动包装（从 .env 读密钥）
@@ -93,7 +111,7 @@ switchyard+codex/
 ## 3. 首次配置（只需一次）
 
 ```bash
-cd "/path/to/local-llm-gateway"
+cd /path/to/local-llm-gateway    # 换成你自己的克隆目录
 ./scripts/init-secrets.sh
 ```
 
@@ -112,8 +130,10 @@ cd "/path/to/local-llm-gateway"
 CLIProxyAPI 需要一个 OAuth 凭据才能代表你调用订阅。**必须用设备码流程**：
 
 ```bash
-tail -f /dev/null | /opt/homebrew/bin/cliproxyapi \
-  -config "/path/to/local-llm-gateway/cliproxyapi/config.yaml" \
+cd /path/to/local-llm-gateway    # 项目根目录
+
+tail -f /dev/null | cliproxyapi \
+  -config "$PWD/cliproxyapi/config.yaml" \
   -codex-device-login
 ```
 
@@ -142,7 +162,7 @@ chmod 700 ~/.cli-proxy-api && chmod 600 ~/.cli-proxy-api/*.json
 
 ```bash
 ./bin/start.sh        # 启动两个服务，等 Switchyard 就绪
-./bin/status.sh       # 端口 + launchd 状态 + 健康检查
+./bin/status.sh       # 端口 + launchd 状态 + 健康检查 + 客户端配置
 ./bin/logs.sh         # 跟随日志
 ./bin/restart.sh      # 重启两个服务
 ./bin/stop.sh         # 停两个服务
@@ -164,6 +184,17 @@ chmod 700 ~/.cli-proxy-api && chmod 600 ~/.cli-proxy-api/*.json
 ---
 
 ## 5. 客户端接入
+
+本节内容不用回来翻文档：`./bin/start.sh` 和 `./bin/status.sh` 结束时都会打印一遍，
+也可以随时单独打印：
+
+```bash
+./bin/config-hints.sh          # 完整版
+./bin/config-hints.sh brief    # 只打印可直接复制的命令
+./bin/status.sh brief          # 状态摘要 + 精简版配置
+```
+
+下面几段是同一份内容的手写说明（改端口/模型名时，`bin/config-hints.sh` 与本节要一起改）。
 
 Switchyard 同时讲三种协议，所以三类客户端都能直接连。**入站不需要鉴权**（只绑回环），
 但很多客户端强制要求填一个 key，随便填一个非空值即可。
@@ -228,7 +259,7 @@ curl -sS http://127.0.0.1:4000/v1/chat/completions \
 
 ## 6. 验证
 
-一键健康检查：
+一键健康检查（同时会打印客户端接入配置，`brief` 参数只打印可直接复制的命令）：
 
 ```bash
 ./bin/status.sh
@@ -338,8 +369,10 @@ set -a; . ./.env; set +a
 ./scripts/check-no-secrets.sh
 ```
 
-检查 5 项：敏感文件被 gitignore、未被 git 跟踪、入库文件无密钥模式、`.env` 的真实值不出现在入库文件、
-`logs/` 无密钥。只打印文件名和计数，**从不打印命中内容**。
+检查 9 项：敏感文件被 gitignore、未被 git 跟踪、待发布文件无密钥模式、`.env` 的真实值不出现在待发布文件、
+各 `logs/` 目录无密钥、**Git 历史无密钥模式**、**敏感文件从未入库（全历史）**、
+**待发布清单无敏感路径**、**待发布文件与历史无家目录路径/邮箱**。
+只打印文件名和计数，**从不打印命中内容**。
 
 ---
 
@@ -421,8 +454,9 @@ RUST_LOG=switchyard_server=debug,libsy=debug ./bin/run-switchyard.sh
 7. **`.gitignore` 的 `**/*secret*` 会误伤自己的脚本。** 它会把 `scripts/init-secrets.sh`、
    `scripts/check-no-secrets.sh` 也排除掉，已用 `!` 例外修回。
 
-8. **本机不允许开代理。** 所有包装脚本都显式设 `NO_PROXY=127.0.0.1,localhost`，
-   `cliproxyapi/config.yaml` 里 `proxy-url` 留空。别在这里加代理。
+8. **不要在链路里加代理。** 所有包装脚本都显式设 `NO_PROXY=127.0.0.1,localhost`，
+   `cliproxyapi/config.yaml` 里 `proxy-url` 留空。回环请求本来就该直连；
+   加了代理会让本机请求绕远路，还会掩盖 §8 第 17 条那类解析问题。
 
 9. **Switchyard 是 pre-1.0，API 会变。** 当前锁定 `switchyard-server 0.2.0`，
    用 Rust 1.96.1 工具链编译安装（`cargo +1.96.1 install --locked switchyard-server --version 0.2.0`）。
@@ -467,5 +501,48 @@ RUST_LOG=switchyard_server=debug,libsy=debug ./bin/run-switchyard.sh
     ```
 
     注意这**不是**配置问题，也不是网络完全不通 —— 是解析结果被换掉了。
-    本部署刻意没有引入任何代理来绕过它（硬约束：本机不开代理），
-    所以这条通路依赖你自己的网络环境能稳定解析到 chatgpt.com。
+    本部署刻意不引入代理来绕过它，所以这条通路依赖你的网络环境能稳定解析到 chatgpt.com。
+
+18. **CLIProxyAPI 的错误日志会把整个请求体落盘。** `cliproxyapi/logs/error-*.log` 是请求失败时的转储，
+    里面除了 `Authorization: Bearer <本机口令>`，还有**完整的客户端请求体**（系统提示、对话内容），
+    单个文件可达数百 KB。`logs/` 与 `cliproxyapi/logs/` 都已 gitignore，不会随发布出去；
+    但这些文件等同于你的对话记录，排查完可以直接删掉，也别跟着目录一起打包外传。
+
+---
+
+## 9. 第三方组件与许可
+
+本仓库是**部署脚本 + 配置模板 + 运维笔记**，不含上游服务的源码，也不重新分发它们的二进制；
+所有上游都从官方渠道自行安装（见文首「环境要求」）。它们各自独立授权，请分别遵守：
+
+| 组件 | 在本项目里的作用 | 许可与来源 |
+|---|---|---|
+| CLIProxyAPI | 把 Codex 等订阅封装成本机 OpenAI 兼容端点（`127.0.0.1:8317`） | MIT · Copyright (c) Luis Pater / Router-For.ME · <https://github.com/router-for-me/CLIProxyAPI> |
+| Switchyard（`switchyard-server`、`switchyard-libsy`） | 分层路由服务器与 `stage_router` 算法库（`127.0.0.1:4000`） | Apache-2.0 · NVIDIA Corporation · <https://github.com/NVIDIA-NeMo/Switchyard> |
+| Codex / ChatGPT 订阅 | capable 层的上游模型来源 | OpenAI 服务条款 |
+| OpenCode Go | efficient 层的上游模型来源 | 该服务自身的条款 |
+| Cursor / Claude Code / Codex CLI | 被接入的客户端，不属于本项目 | 各自许可 |
+
+本仓库自身以 **MIT** 许可发布，全文见 `LICENSE`。
+
+§7 里 `stage_router` 的打分公式与关键词表摘录自 `switchyard-libsy 0.2.0` 源码（Apache-2.0，许可全文见上游仓库），
+只用于解释行为；需要权威定义请以上游源码为准。
+
+---
+
+## 10. 免责与使用边界
+
+- **非官方**：本项目与 OpenAI、NVIDIA、OpenCode、Anthropic、Cursor 等公司及其产品没有隶属、赞助或背书关系；
+  文中出现的产品名仅为说明用途，商标归各自所有者。
+- **上游条款自负**：把订阅凭据（ChatGPT 计划、OpenCode Go 等）转换成通用 API 端点再供其他客户端调用，
+  可能受到上游服务条款的限制。请先确认你所用账号的条款允许，再照本文部署；作者不对账号风控或封禁负责。
+- **只用于本机单用户**：网关自身**没有入站鉴权**、两个端口都只绑 `127.0.0.1`（见 §1）。
+  不要改成 `0.0.0.0`，也不要部署在共享机器或多人可访问的网段上。
+- **凭据是你的责任**：仓库不含任何密钥（`scripts/check-no-secrets.sh` 可自查）。属于你自己的高价值文件有
+  `.env`、`cliproxyapi/config.yaml`、`~/.cli-proxy-api/*.json` 三处 —— 别提交、别外传、别放进公开备份；
+  一旦怀疑泄漏，请到上游重新签发。
+- **用 git 发布，不要打包目录**：`.env`、`cliproxyapi/config.yaml`、`logs/`（含 `cliproxyapi/logs/` 的请求转储）
+  就躺在工作目录里，把整个文件夹压成 zip 发给别人等同于泄漏凭据与对话记录。分享与备份一律走 `git push`；
+  发布前先跑 `./scripts/check-no-secrets.sh`（含 Git 历史扫描）。
+- **网络前提**：capable 层要求本机能稳定直连 `chatgpt.com`（§8 第 17 条列了常见的解析失败形态）。
+- **无担保**：按 MIT 条款「as is」提供，作者不承担使用或误用造成的任何损失。

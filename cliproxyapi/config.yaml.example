@@ -28,10 +28,12 @@ api-keys:
 
 debug: false
 
-# 日志写 stdout，交给 launchd 重定向到项目 logs/ 目录；不写文件，避免日志里落敏感内容。
+# 常规日志写 stdout，交给 launchd 重定向到项目 logs/ 目录，不额外落日志文件。
+# 注意：请求出错时 CLIProxyAPI 仍会把**完整请求转储**写到 cliproxyapi/logs/error-*.log
+#（含 Authorization 头和整个请求体），见 README「已知坑」第 18 条。
 logging-to-file: false
 
-# 严格直连：不配置任何上游代理（本机不允许开代理）。
+# 严格直连：不配置任何上游代理。
 proxy-url: ""
 
 # 上游失败重试：403/408/429/500/502/503/504
