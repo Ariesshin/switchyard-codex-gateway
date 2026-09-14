@@ -35,7 +35,8 @@ fi
 
 echo
 echo "=== 3) 入库文件中的密钥模式扫描（只列文件与计数）==="
-HITS="$(git grep -I -c -E '(sk-[A-Za-z0-9_-]{16,}|sk-or-v1-|sk-ant-|AIza[0-9A-Za-z_-]{20,}|Bearer [A-Za-z0-9._-]{16,})' -- . 2>/dev/null || true)"
+# 排除本脚本自身：它必须包含这些检测用的正则字面量，属于必然误报，不是真密钥。
+HITS="$(git grep -I -c -E '(sk-[A-Za-z0-9_-]{16,}|sk-or-v1-|sk-ant-|AIza[0-9A-Za-z_-]{20,}|Bearer [A-Za-z0-9._-]{16,})' -- . ':!scripts/check-no-secrets.sh' 2>/dev/null || true)"
 if [ -z "$HITS" ]; then
   echo "  [OK]   未命中任何密钥模式"
 else
