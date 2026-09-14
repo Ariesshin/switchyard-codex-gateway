@@ -71,6 +71,7 @@ switchyard+codex/
 ├── bin/
 │   ├── start.sh              # 启动服务栈
 │   ├── stop.sh               # 停止服务栈
+│   ├── restart.sh            # 重启服务栈（含单独重启 CLIProxyAPI）
 │   ├── status.sh             # 状态 + 健康检查
 │   ├── logs.sh               # 看日志
 │   ├── run-cliproxyapi.sh    # CLIProxyAPI 启动包装（从 .env 读密钥）
@@ -143,8 +144,12 @@ chmod 700 ~/.cli-proxy-api && chmod 600 ~/.cli-proxy-api/*.json
 ./bin/start.sh        # 启动两个服务，等 Switchyard 就绪
 ./bin/status.sh       # 端口 + launchd 状态 + 健康检查
 ./bin/logs.sh         # 跟随日志
+./bin/restart.sh      # 重启两个服务
 ./bin/stop.sh         # 停两个服务
 ```
+
+`./bin/restart.sh cpa` 只重启 CLIProxyAPI（遇到 DNS 缓存卡住时用它，见「已知坑」第 17 条），
+`./bin/restart.sh sy` 只重启 Switchyard。
 
 ### launchd 常驻（推荐日常使用）
 
@@ -449,3 +454,18 @@ RUST_LOG=switchyard_server=debug,libsy=debug ./bin/run-switchyard.sh
 16. **真实客户端的首轮请求几乎总是落到 efficient。** Claude Code 的系统提示约 24k tokens，
     但里面没有任何 tool result，打分器无依据可判 → 弃权 → 回落到 `efficient_first`。
     分层只在**工具跑起来之后**才真正开始起作用，第一轮落到便宜模型是设计如此，不是配置错了。
+
+17. **`dial tcp <某个不对的 IP>:443: operation timed out` 要重启 CLIProxyAPI。**
+    在 chatgpt.com 解析被间歇性污染的网络里，CLIProxyAPI 会把一份错的解析结果缓存到进程里，
+    之后一直连那个死地址。典型症状：日志报 `utls: dial upstream: dial tcp 31.13.75.5:443:
+    connect: operation timed out`（`31.13.x.x` 是 Meta 的地址段，不可能是 chatgpt.com），
+    而此时 `dig chatgpt.com` 返回的是正确的 Cloudflare IP。Go 运行时不会自动丢掉失败过的地址，
+    只能重启进程刷新：
+
+    ```bash
+    ./bin/restart.sh cpa        # 等价于 launchctl kickstart -k gui/$(id -u)/com.local.cliproxyapi
+    ```
+
+    注意这**不是**配置问题，也不是网络完全不通 —— 是解析结果被换掉了。
+    本部署刻意没有引入任何代理来绕过它（硬约束：本机不开代理），
+    所以这条通路依赖你自己的网络环境能稳定解析到 chatgpt.com。
