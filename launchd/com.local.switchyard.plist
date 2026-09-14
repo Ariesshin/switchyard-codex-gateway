@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- 模板：__PROJ__ 由 bin/install-agents.sh 替换为项目绝对路径。
-     本文件不含任何密钥；密钥在运行时由 bin/run-switchyard.sh 从 .env 读取。 -->
+<!-- 模板：__PROJ__ 由 bin/install-agents.sh 替换为项目绝对路径。 -->
 <plist version="1.0">
 <dict>
   <key>Label</key>

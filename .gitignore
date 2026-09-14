@@ -14,6 +14,6 @@ __pycache__/
 **/*credential*
 **/auth.json
 
-# 例外：项目自带的密钥检查/初始化脚本本身不含密钥，必须入库
+# 例外：密钥检查/初始化脚本本身要入库
 !scripts/init-secrets.sh
 !scripts/check-no-secrets.sh

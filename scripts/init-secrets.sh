@@ -1,16 +1,9 @@
 #!/usr/bin/env bash
-# 初始化 .env 与 cliproxyapi/config.yaml
+# 初始化 .env 与 cliproxyapi/config.yaml（幂等，可反复执行）
 #
 #   ./scripts/init-secrets.sh
 #
-# 行为（幂等）：
-#   1. 若 .env 不存在，从 .env.example 复制
-#   2. CLIPROXY_API_KEY 为空时，本地生成一个随机值（sk-local-...）
-#   3. OPENCODE_GO_API_KEY 为空时，用隐藏提示（不回显）向你索取
-#   4. 用同一个 CLIPROXY_API_KEY 渲染出 cliproxyapi/config.yaml
-#   5. 两个文件 chmod 600
-#
-# 安全约定：本脚本绝不回显任何密钥值，只报告「已设置/长度」。
+# 安全约定：只报告「已设置/长度」，不回显任何密钥值。
 set -euo pipefail
 
 PROJ="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

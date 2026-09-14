@@ -6,9 +6,8 @@
 #   ./bin/restart.sh sy        只重启 Switchyard
 #
 # 什么时候需要单独重启 CLIProxyAPI：
-#   报错形如 `utls: dial upstream: dial tcp <某个明显不对的 IP>:443: connect: operation timed out`
-#   说明进程内缓存了一份被污染/过期的 DNS 结果。系统解析（dig）此时往往已经正常，
-#   但 Go 运行时不会自动重试失败过的地址，必须重启进程才能刷新。
+#   日志里报 `utls: dial upstream: dial tcp <IP>:443: connect: operation timed out` 时，
+#   进程内缓存了一份失效的解析结果，重启即可恢复（此时系统解析通常是正常的）。
 set -euo pipefail
 
 PROJ="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -24,7 +23,7 @@ restart_one() {
     echo "  已重启 com.local.$name（launchd）"
   else
     "$PROJ/bin/stop.sh" >/dev/null 2>&1 || true
-    # start.sh 结束时会打印客户端配置；这里已经在重启流程里，关掉避免重复刷屏
+    # 重启流程里不必重复打印客户端配置
     SWITCHYARD_CONFIG_HINTS=off "$PROJ/bin/start.sh"
     echo "  已重启 $name（手跑模式）"
   fi

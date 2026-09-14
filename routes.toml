@@ -1,6 +1,6 @@
 # Switchyard 路由部署文件
 #
-# 本文件不含任何密钥：只用 api_key_env 引用环境变量名，密钥保存在 .env（600）。
+# 密钥通过 api_key_env 引用环境变量名，实际值保存在 .env（600）。
 # 校验方式：switchyard-server --config routes.toml --dry-run
 
 schema_version = 1

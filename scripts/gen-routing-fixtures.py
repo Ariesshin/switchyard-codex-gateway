@@ -3,32 +3,11 @@
 
     ./scripts/gen-routing-fixtures.py [输出目录]      # 默认 /tmp
 
-产出的四个 json 可直接喂给 Switchyard：
+四个用例分别走四种判定路径：弃权回落到默认层 / 硬降级 / 打分升级 / 硬升级。
+每个用例的推导写在对应字典上方的注释里；完整判定规则见 README §7。
 
     curl -sS http://127.0.0.1:4000/v1/chat/completions \
       -H 'Content-Type: application/json' --data-binary @/tmp/req_simple.json
-
-决策规则来自 switchyard-libsy 0.2.0（src/algorithms/util/stage.rs）：
-
-    raw  = 0.10 * (severity/0.7 + spinning + exploring - production_intensity)
-    conf = |tanh(5 * raw)|
-
-    severity              最近 recent_turn_window（默认 3）条 tool result 里
-                          匹配错误表的最高严重度：0.3 soft / 0.7 hard / 1.0 critical
-    spinning              turn_depth >= 8 且最近窗口内既不产出也不调查
-    exploring             turn_depth >= 8 且最近窗口内只读/只列计划、不写不改
-    production_intensity  最近窗口内 (write + edit) / 全部工具操作
-
-判定顺序（先命中先返回）：
-    1. 硬升级   severity >= 1.0 或命中上下文压缩标记        -> capable（override）
-    2. 硬降级   tests_passed 且刚写过代码且窗口内无错误     -> efficient（tests_passed）
-    3. 打分     conf >= confidence_threshold 才按符号取层   -> capable / efficient（dimensions）
-    4. 落空     以上都不成立                                -> 弃权，回落到 picker 默认层
-
-注意两个反直觉点：
-  * 单个 hard 错误单独出现时 conf = tanh(0.5) = 0.462 < 0.5，**不足以升级**，
-    必须两轴互印证（错误 + 深轮次只读不写）或命中硬升级。
-  * severity 只看最近 3 条 tool result。错误落在窗口外，再严重也不触发。
 """
 import json
 import pathlib

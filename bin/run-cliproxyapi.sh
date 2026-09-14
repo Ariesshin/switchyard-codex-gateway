@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # CLIProxyAPI 启动包装脚本
 #
-# 由 launchd 或 bin/start.sh 调用。密钥只从 .env（权限 600）读取，
-# 本脚本与 launchd plist 里都不含任何密钥。
+# 由 launchd 或 bin/start.sh 调用；密钥只从 .env（权限 600）读取。
 set -euo pipefail
 
 PROJ="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
