@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- 模板：__PROJ__ 由 bin/install-agents.sh 替换为项目绝对路径。
+     本文件不含任何密钥；密钥在运行时由 bin/run-cliproxyapi.sh 从 .env 读取。 -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.local.cliproxyapi</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__PROJ__/bin/run-cliproxyapi.sh</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>__PROJ__</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>StandardOutPath</key>
+  <string>__PROJ__/logs/cliproxyapi.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>__PROJ__/logs/cliproxyapi.err.log</string>
+</dict>
+</plist>

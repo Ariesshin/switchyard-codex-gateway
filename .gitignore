@@ -1,0 +1,15 @@
+# 密钥与本地运行产物：绝不入库
+.env
+cliproxyapi/config.yaml
+logs/
+*.log
+*.pid
+
+# 兜底：任何候选密钥文件
+**/*secret*
+**/*credential*
+**/auth.json
+
+# 例外：项目自带的密钥检查/初始化脚本本身不含密钥，必须入库
+!scripts/init-secrets.sh
+!scripts/check-no-secrets.sh
