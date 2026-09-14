@@ -1,37 +1,41 @@
-# 本地 LLM 网关（CLIProxyAPI + Switchyard）
+# Local LLM Gateway (CLIProxyAPI + Switchyard)
 
-把一台 Mac 上所有 AI 客户端收敛到一个入口，由路由层按任务在「便宜模型」和「强模型」之间自动决策。
+**English** · [简体中文](README.zh-CN.md)
 
-这套部署面向 **macOS + Homebrew + cargo**：不用 Docker、不用容器编排，也不需要给上游配置网络代理，
-常驻交给系统自带的 **launchd**（`bin/install-agents.sh`），依赖全是本机已有的二进制。
+Funnel every AI client on one Mac through a single entry point, and let the routing layer decide
+per task between a cheap model and a strong one.
 
-> 仓库只含**部署脚本、配置模板和运维笔记**，不含任何密钥，也不重新分发上游二进制。
-> 本项目是**非官方**的第三方部署方案，与文中提到的各家公司没有隶属或背书关系（见 §10）。
-> 本项目自身用 MIT 许可（见 `LICENSE`）；依赖的上游组件与各自的许可见 §9。
+This deployment targets **macOS + Homebrew + cargo**: no Docker, no container orchestration, and no
+network proxy in front of the upstreams. Persistence goes to the built-in **launchd**
+(`bin/install-agents.sh`), and every dependency is a binary you already have on the machine.
 
-**环境要求**
+> This repository contains **deployment scripts, configuration templates, and operations notes**.
+> It ships no keys and does not redistribute any upstream binary.
+> It is an **unofficial** third-party deployment, not affiliated with or endorsed by the companies
+> mentioned below (see §10). The repository itself is MIT-licensed (see `LICENSE`); upstream
+> components and their licenses are listed in §9.
+
+**Requirements**
 
 ```bash
-# 1) 网关：把订阅封装成 OpenAI 兼容端点（本项目验证过 7.3.0）
+# 1) Gateway: wraps your subscription into an OpenAI-compatible endpoint (verified with 7.3.0)
 brew install cliproxyapi
 
-# 2) 路由服务器：pre-1.0，本部署锁定 0.2.0（建议用 Rust 1.96.1 工具链编译）
+# 2) Routing server: pre-1.0; this deployment pins 0.2.0 (build with the Rust 1.96.1 toolchain)
 cargo +1.96.1 install --locked switchyard-server --version 0.2.0
 ```
 
-两个可执行文件默认从 `PATH` 找；要指定别的路径就设 `CLIPROXYAPI_BIN` / `SWITCHYARD_BIN`。
+Both executables are resolved from `PATH`; set `CLIPROXYAPI_BIN` / `SWITCHYARD_BIN` to use other paths.
 
 ---
 
-## 1. 架构
+## 1. Architecture
 
 ```
-  Cursor        Claude Code        Codex CLI        脚本 / curl
-     │               │                │                 │
-     └───────────────┴────────────────┴─────────────────┘
+  Any OpenAI / Anthropic compatible client · scripts / curl
                              │
-        OpenAI 兼容 /v1/chat/completions · /v1/responses
-        Anthropic 兼容 /v1/messages
+        OpenAI-compatible /v1/chat/completions · /v1/responses
+        Anthropic-compatible /v1/messages
                              │
                              ▼
               Switchyard  ── 127.0.0.1:4000
@@ -43,211 +47,174 @@ cargo +1.96.1 install --locked switchyard-server --version 0.2.0
      │ efficient        │          │ capable          │
      │ deepseek-v4.1-   │          │ gpt-6-astra      │
      │ flash            │          │                  │
-     │ 走 OpenCode Go   │          │ 走 CLIProxyAPI   │
-     │ （直连 HTTPS）    │          │                  │
+     │ via OpenCode Go  │          │ via CLIProxyAPI  │
+     │ (direct HTTPS)   │          │                  │
      └────────┬─────────┘          └────────┬─────────┘
               │                             │
               ▼                             ▼
      opencode.ai/zen/go/v1      CLIProxyAPI ── 127.0.0.1:8317
-     （便宜订阅，按量计费）      内部驱动官方 codex 客户端
+     (cheap subscription)       drives the official codex client
                                          │
                                          ▼
-                              Codex 订阅（ChatGPT 计划）
+                              Codex subscription (ChatGPT plan)
 ```
 
-**两个层各自是什么**
+**What each tier is**
 
-- **efficient**：便宜、快，用于简单任务（改大小写、补一行、格式化、简单问答）。
-- **capable**：订阅里的旗舰模型，用于复杂任务（跨文件重构、架构决策、难 bug）。
-- **Switchyard** 读取 `routes.toml`，用 `stage_router` 算法根据对话里的 tool-result 信号在两层间决策，
-  `picker = efficient_first` 表示**默认偏向便宜层**，只有信号足够强（`confidence_threshold = 0.5`）才升级到 capable。
+- **efficient**: cheap and fast, for simple work (case changes, one-line patches, formatting, quick questions).
+- **capable**: the flagship model in the subscription, for complex work (cross-file refactors, architecture decisions, hard bugs).
+- **Switchyard** reads `routes.toml` and uses the `stage_router` algorithm to decide between the two
+  tiers from tool-result signals in the conversation. `picker = efficient_first` means it **prefers the
+  cheap tier by default** and escalates to capable only when the signal is strong enough
+  (`confidence_threshold = 0.5`).
 
-**端口**
+**Ports**
 
-| 服务 | 地址 | 说明 |
+| Service | Address | Notes |
 |---|---|---|
-| Switchyard | `127.0.0.1:4000` | 客户端连这个 |
-| CLIProxyAPI | `127.0.0.1:8317` | 只被 Switchyard 调用，客户端不需要直连 |
+| Switchyard | `127.0.0.1:4000` | clients connect here |
+| CLIProxyAPI | `127.0.0.1:8317` | called by Switchyard only; clients never need it |
 
-两个端口都只绑回环。**Switchyard 自身没有入站鉴权**（这是它刻意只为本地单用户设计的），
-所以绝对不要把它改成 `0.0.0.0`。要远端访问就走 Tailscale / 内网端口转发。
+Both ports bind to loopback only. **Switchyard has no inbound authentication** (it is built for a
+single local user), so never change it to `0.0.0.0`. For remote access, use Tailscale or a forwarded
+port on your LAN.
 
 ---
 
-## 2. 目录
+## 2. Layout
 
 ```
-<项目根目录>/
+<project root>/
 ├── LICENSE                   # MIT
-├── .env                      # 唯一的密钥存放处，权限 600，永不入库
-├── .env.example              # 入库的模板（只有变量名）
-├── routes.toml               # 路由部署文件：只有 api_key_env 变量名，不含密钥
+├── README.md                 # English (this file)
+├── README.zh-CN.md           # 简体中文
+├── .env                      # the only place keys live, mode 600
+├── .env.example              # committed template
+├── routes.toml               # routing deployment file
 ├── cliproxyapi/
-│   ├── config.yaml           # 实际运行配置，权限 600，永不入库
-│   └── config.yaml.example   # 入库的模板
+│   ├── config.yaml           # live configuration, mode 600
+│   └── config.yaml.example   # committed template
 ├── bin/
-│   ├── start.sh              # 启动服务栈
-│   ├── stop.sh               # 停止服务栈
-│   ├── restart.sh            # 重启服务栈（含单独重启 CLIProxyAPI）
-│   ├── status.sh             # 状态 + 健康检查 + 客户端配置
-│   ├── config-hints.sh       # 客户端接入配置速查（start.sh / status.sh 复用）
-│   ├── logs.sh               # 看日志
-│   ├── run-cliproxyapi.sh    # CLIProxyAPI 启动包装（从 .env 读密钥）
-│   ├── run-switchyard.sh     # Switchyard 启动包装（从 .env 读密钥）
-│   ├── install-agents.sh     # 安装 launchd 代理（开机自启、崩溃自拉）
-│   └── uninstall-agents.sh   # 卸载 launchd 代理
+│   ├── start.sh              # start the stack
+│   ├── stop.sh               # stop the stack
+│   ├── restart.sh            # restart the stack (or CLIProxyAPI alone)
+│   ├── status.sh             # status + health checks + client settings
+│   ├── config-hints.sh       # client connection cheatsheet (reused by start.sh / status.sh)
+│   ├── logs.sh               # tail logs
+│   ├── run-cliproxyapi.sh    # CLIProxyAPI launcher (reads keys from .env)
+│   ├── run-switchyard.sh     # Switchyard launcher (reads keys from .env)
+│   ├── install-agents.sh     # install the launchd agents (start at login, restart on crash)
+│   └── uninstall-agents.sh   # remove the launchd agents
 ├── launchd/
 │   ├── com.local.cliproxyapi.plist
 │   └── com.local.switchyard.plist
 ├── scripts/
-│   ├── init-secrets.sh           # 生成 .env / config.yaml，隐藏提示索取密钥
-│   ├── check-no-secrets.sh       # 证明密钥不在任何入库文件里
-│   └── gen-routing-fixtures.py   # 生成分层路由验收用的四个请求体
-└── logs/                         # 运行产物（已 gitignore）
+│   ├── init-secrets.sh           # generate .env / config.yaml, prompt for keys without echo
+│   ├── check-no-secrets.sh       # prove no key reached any committed file
+│   └── gen-routing-fixtures.py   # build the four request bodies for tier-routing acceptance
+└── logs/                         # runtime output (gitignored)
 ```
 
 ---
 
-## 3. 首次配置（只需一次）
+## 3. First-time setup (once)
 
 ```bash
-cd /path/to/local-llm-gateway    # 换成你自己的克隆目录
+cd /path/to/local-llm-gateway    # your own clone directory
 ./scripts/init-secrets.sh
 ```
 
-这个脚本是幂等的：
+The script is idempotent:
 
-1. 没有 `.env` 就从 `.env.example` 复制；
-2. `CLIPROXY_API_KEY` 为空就本地随机生成（`sk-local-…`），**不需要你提供**；
-3. `OPENCODE_GO_API_KEY` 为空就用**隐藏提示（不回显）**向你索取；
-4. 把同一个 `CLIPROXY_API_KEY` 渲染进 `cliproxyapi/config.yaml`；
-5. 两个文件都 `chmod 600`。
+1. copies `.env.example` to `.env` when `.env` is missing;
+2. generates a random local `CLIPROXY_API_KEY` (`sk-local-…`) when it is empty — **you never supply this one**;
+3. prompts for `OPENCODE_GO_API_KEY` with **echo off** when it is empty;
+4. renders that same `CLIPROXY_API_KEY` into `cliproxyapi/config.yaml`;
+5. sets both files to `chmod 600`.
 
-它只报告「已设置 / 长度」，**从不回显任何密钥值**。
+It reports "set / length" only and **never echoes a key value**.
 
-### Codex 订阅登录（只需一次）
+### Codex subscription login (once)
 
-CLIProxyAPI 需要一个 OAuth 凭据才能代表你调用订阅。**必须用设备码流程**：
+CLIProxyAPI needs an OAuth credential to call the subscription on your behalf. **Use the device-code flow**:
 
 ```bash
-cd /path/to/local-llm-gateway    # 项目根目录
+cd /path/to/local-llm-gateway    # project root
 
 tail -f /dev/null | cliproxyapi \
   -config "$PWD/cliproxyapi/config.yaml" \
   -codex-device-login
 ```
 
-它会打印一个 URL 和一个设备码：
+It prints a URL and a device code:
 
 ```
 Codex device URL: https://auth.openai.com/codex/device
 Codex device code: XXXX-XXXX
 ```
 
-浏览器打开那个 URL、输入设备码、授权即可。成功后凭据落在 `~/.cli-proxy-api/codex-<hash>-<email>-plus.json`。
-**把权限收紧**（CLIProxyAPI 默认写成 644）：
+Open the URL in a browser, enter the code, and approve. The credential lands in
+`~/.cli-proxy-api/codex-<hash>-<email>-plus.json`. **Tighten the permissions** (CLIProxyAPI writes them as 644):
 
 ```bash
 chmod 700 ~/.cli-proxy-api && chmod 600 ~/.cli-proxy-api/*.json
 ```
 
-> **不要用 `-codex-login`。** 那条路要在 `localhost:1455` 接 OAuth 回调，需要进程长时间存活，
-> 而且进程会在 stdin EOF 或命令结束时退出，浏览器就会报「localhost 拒绝了我们的连接请求」。
+This credential is a new, separate authorization, so your existing Codex CLI / ChatGPT.app login is
+unaffected. Going the other way — copying `~/.codex/auth.json` over to share one credential — lets the
+two refresh cycles log each other out.
+
+> Log in with `-codex-device-login` (the command above). `-codex-login` needs an OAuth callback on
+> `localhost:1455` and a long-lived process, so it fails in non-interactive environments (the browser
+> reports "localhost refused to connect"); it also binds `*:1455` rather than `127.0.0.1`, so avoid it
+> on untrusted networks during those few seconds.
 
 ---
 
-## 4. 启停
+## 4. Running
 
-### 前台手跑（调试用）
+### Manual (for debugging)
 
 ```bash
-./bin/start.sh        # 启动两个服务，等 Switchyard 就绪
-./bin/status.sh       # 端口 + launchd 状态 + 健康检查 + 客户端配置
-./bin/logs.sh         # 跟随日志
-./bin/restart.sh      # 重启两个服务
-./bin/stop.sh         # 停两个服务
+./bin/start.sh        # start both services and wait for Switchyard
+./bin/status.sh       # ports + launchd state + health checks + client settings
+./bin/logs.sh         # tail logs
+./bin/restart.sh      # restart both services
+./bin/stop.sh         # stop both services
 ```
 
-`./bin/restart.sh cpa` 只重启 CLIProxyAPI（遇到 DNS 缓存卡住时用它，见「已知坑」第 17 条），
-`./bin/restart.sh sy` 只重启 Switchyard。
+`./bin/restart.sh cpa` restarts CLIProxyAPI alone (use it when upstream connections time out, see §8);
+`./bin/restart.sh sy` restarts Switchyard alone.
 
-### launchd 常驻（推荐日常使用）
+### launchd (recommended for daily use)
 
 ```bash
-./bin/install-agents.sh     # 装代理：开机自启 + 崩溃自动重拉
+./bin/install-agents.sh     # install agents: start at login, restart on crash
 ./bin/status.sh
-./bin/uninstall-agents.sh   # 卸载
+./bin/uninstall-agents.sh   # remove
 ```
 
-装好 launchd 之后 `./bin/start.sh` / `./bin/stop.sh` 会自动走 `launchctl` 分支。
+Once the agents are installed, `./bin/start.sh` / `./bin/stop.sh` take the `launchctl` path
+automatically. Without the agents, `start.sh` puts the services in the background with `nohup`, and
+editor-integrated terminals reap detached processes when the command ends — use launchd above for
+anything long-lived.
 
 ---
 
-## 5. 客户端接入
+## 5. Client access
 
-本节内容不用回来翻文档：`./bin/start.sh` 和 `./bin/status.sh` 结束时都会打印一遍，
-也可以随时单独打印：
+Any OpenAI / Anthropic compatible client that lets you set a Base URL can connect directly:
 
-```bash
-./bin/config-hints.sh          # 完整版
-./bin/config-hints.sh brief    # 只打印可直接复制的命令
-./bin/status.sh brief          # 状态摘要 + 精简版配置
-```
+| Protocol | Endpoint |
+|---|---|
+| OpenAI-compatible | `http://127.0.0.1:4000/v1/chat/completions` · `http://127.0.0.1:4000/v1/responses` |
+| Anthropic-compatible | `http://127.0.0.1:4000/v1/messages` |
 
-下面几段是同一份内容的手写说明（改端口/模型名时，`bin/config-hints.sh` 与本节要一起改）。
+**Inbound requests are not authenticated** (loopback only), but many clients insist on a key — any
+non-empty value works. Use `switchyard` as the model name for automatic tiering, or
+`switchyard-capable` / `switchyard-efficient` to force one tier.
 
-Switchyard 同时讲三种协议，所以三类客户端都能直接连。**入站不需要鉴权**（只绑回环），
-但很多客户端强制要求填一个 key，随便填一个非空值即可。
-
-### Cursor
-
-Settings → Models → OpenAI API：
-- **Base URL**：`http://127.0.0.1:4000/v1`
-- **API Key**：任意非空（例如 `local`）
-- **Model**：`switchyard`（自动分层）；想强制走某一层就用 `switchyard-capable` / `switchyard-efficient`
-
-### Claude Code
-
-```bash
-ANTHROPIC_BASE_URL=http://127.0.0.1:4000 ANTHROPIC_AUTH_TOKEN=local ANTHROPIC_MODEL=switchyard claude
-```
-
-已实测：`claude -p "只回答两个字：收到"` 返回 `收到`。走 `/v1/messages`（Anthropic 协议）；
-`ANTHROPIC_AUTH_TOKEN` 只是占位，Switchyard 不校验这个头。
-
-### Codex CLI
-
-Codex CLI **不认 `OPENAI_BASE_URL`**（它的二进制里没有这个环境变量），必须走 `model_providers` 配置。
-为了不动你现有的 `~/.codex/config.toml`（里面是你的订阅登录态），用独立的 `CODEX_HOME`：
-
-```bash
-mkdir -p ~/.codex-gateway && cat > ~/.codex-gateway/config.toml <<'EOF'
-model = "switchyard"
-model_provider = "localgw"
-
-[model_providers.localgw]
-name = "localgw"
-base_url = "http://127.0.0.1:4000/v1"
-env_key = "LOCAL_GW_KEY"
-wire_api = "responses"
-EOF
-
-CODEX_HOME=~/.codex-gateway LOCAL_GW_KEY=local codex exec -c sandbox_mode="read-only" \
-  -c approval_policy="never" "只回答两个字：收到"
-```
-
-已实测返回 `收到`。会打印一条 `Model metadata for switchyard not found` 的告警 —— 无害，
-因为 `switchyard` 是网关自己的路由名，不在 Codex 的模型目录里。
-
-想做成一个随时可用的别名：
-
-```bash
-alias codex-gw='CODEX_HOME=$HOME/.codex-gateway LOCAL_GW_KEY=local codex'
-```
-
-（别名要写进 shell rc 是你自己的事 —— 部署过程刻意没有改任何 shell rc。）
-
-### 脚本 / curl
+### Scripts / curl
 
 ```bash
 curl -sS http://127.0.0.1:4000/v1/chat/completions \
@@ -255,24 +222,28 @@ curl -sS http://127.0.0.1:4000/v1/chat/completions \
   -d '{"model":"switchyard","messages":[{"role":"user","content":"hello"}]}'
 ```
 
+`./bin/config-hints.sh` prints the same addresses and model names; `./bin/start.sh` and
+`./bin/status.sh` repeat them when they finish, and the `brief` argument keeps only the copy-paste parts.
+
 ---
 
-## 6. 验证
+## 6. Verification
 
-一键健康检查（同时会打印客户端接入配置，`brief` 参数只打印可直接复制的命令）：
+One-shot health check (it also prints the client settings; the `brief` argument prints only the
+copy-paste parts):
 
 ```bash
 ./bin/status.sh
 ```
 
-### 6.1 CLIProxyAPI 直连（确认订阅通道通）
+### 6.1 CLIProxyAPI direct (confirm the subscription channel)
 
 ```bash
 KEY="$(grep -m1 '^CLIPROXY_API_KEY=' .env | cut -d= -f2-)"
 curl -sS http://127.0.0.1:8317/v1/models -H "Authorization: Bearer $KEY"
 ```
 
-列出订阅里可用的模型。当前返回 12 个：
+Lists the models available in the subscription. This machine returns 12:
 
 ```
 gpt-6-astra   gpt-5.6-sol    gpt-5.6-luna   gpt-5.6-terra
@@ -280,9 +251,9 @@ gpt-5.5       gpt-5.3-codex-spark          codex-auto-review
 gpt-image-1.5 gpt-image-2    gpt-image-2.5  gpt-image-2.5-flare  gpt-image-2.5-sunburst
 ```
 
-未鉴权访问必须是 `401`（证明口令生效）。
+An unauthenticated request must return `401` (proof that the key is enforced).
 
-efficient 侧的直连核对（`deepseek-v4.1-flash` 已确认在 OpenCode Go 的模型清单里）：
+Check the efficient side directly as well (`deepseek-v4.1-flash` is confirmed to be in the OpenCode Go list):
 
 ```bash
 set -a; . ./.env; set +a
@@ -290,22 +261,22 @@ curl -sS https://opencode.ai/zen/go/v1/models \
   -H "Authorization: Bearer $OPENCODE_GO_API_KEY" | python3 -m json.tool | head -n 40
 ```
 
-`routes.toml` 里 `targets.efficient.id` 必须与这份清单中的某一项**逐字一致**，
-否则会拿到 `Invalid API key` 或 `model not found`。
+`targets.efficient.id` in `routes.toml` must match one entry in that list **character for character**,
+or you get `Invalid API key` or `model not found`.
 
-### 6.2 Switchyard 分层路由
+### 6.2 Switchyard tiered routing
 
-分层不是按「字数多少」判断的，是按**工具执行信号**判断的。所以随手发一句自然语言
-（哪怕句子很长、要求很复杂）并不会升级到 capable —— 没有工具结果，路由器就没有依据。
-它按 `recent_turn_window = 3` 只看**最近 3 条 tool result**。
+Tiering keys off **tool execution signals**, so a request with no tool result falls back to the default
+tier, and a one-line natural-language prompt will not show escalation. It looks at the **last 3 tool
+results** only, per `recent_turn_window = 3`.
 
-先造四个可复现的请求体：
+Build four reproducible request bodies:
 
 ```bash
-./scripts/gen-routing-fixtures.py          # 默认写到 /tmp/req_{simple,settled,complex_a,complex_b}.json
+./scripts/gen-routing-fixtures.py          # writes /tmp/req_{simple,settled,complex_a,complex_b}.json
 ```
 
-依次发出去，观察 `served_model`：
+Send them in turn and watch `served_model`:
 
 ```bash
 for T in simple settled complex_a complex_b; do
@@ -316,16 +287,16 @@ for T in simple settled complex_a complex_b; do
 done
 ```
 
-预期结果：
+Expected results:
 
-| 用例 | 场景 | 期望 served_model |
+| Case | Scenario | Expected served_model |
 |---|---|---|
-| `simple` | 单条自然语言，无工具活动 | `deepseek-v4.1-flash`（efficient） |
-| `settled` | 刚改完代码、测试通过、无错误 | `deepseek-v4.1-flash`（efficient） |
-| `complex_a` | 失败测试 + 深轮次里只读不写 | `gpt-6-astra`（capable） |
-| `complex_b` | 构建 OOM 被杀 | `gpt-6-astra`（capable） |
+| `simple` | single prompt, no tool activity | `deepseek-v4.1-flash` (efficient) |
+| `settled` | code just changed, tests pass, no errors | `deepseek-v4.1-flash` (efficient) |
+| `complex_a` | failing tests + read-only deep turn | `gpt-6-astra` (capable) |
+| `complex_b` | build killed by OOM | `gpt-6-astra` (capable) |
 
-### 6.3 看分层决策
+### 6.3 Reading the tier decisions
 
 ```bash
 curl -sS http://127.0.0.1:4000/v1/stats; echo
@@ -333,95 +304,100 @@ tail -n 5 logs/routing.jsonl
 curl -sS http://127.0.0.1:4000/metrics | grep switchyard_requests_total
 ```
 
-`/v1/stats` 有两处可看：
+`/v1/stats` has two sections:
 
-- `models` 段：按**实际服务的模型**统计，两类模型都在这里。
-- `tiers` 段：按**层**统计，`strong` / `weak`。
+- `models`: counts by **model actually served** — both models appear here.
+- `tiers`: counts by **tier**, `strong` / `weak`.
 
-`logs/routing.jsonl` 每行一条记录，关键字段是 `model` 和 `tier`：
+Each line of `logs/routing.jsonl` is one record; the fields that matter are `model` and `tier`:
 
 ```
-ts=...  model=deepseek-v4.1-flash  tier=''        prompt=  40 completion=  51   # simple：落空到默认层
-ts=...  model=deepseek-v4.1-flash  tier='weak'    prompt= 222 completion=  64   # settled：信号显式降级
-ts=...  model=gpt-6-astra          tier='strong'  prompt= 771 completion=1214   # complex_a：信号显式升级
-ts=...  model=gpt-6-astra          tier='strong'  prompt= 439 completion= 971   # complex_b：硬升级
+ts=...  model=deepseek-v4.1-flash  tier=''        prompt=  40 completion=  51   # simple: fell through to the default tier
+ts=...  model=deepseek-v4.1-flash  tier='weak'    prompt= 222 completion=  64   # settled: explicit de-escalation
+ts=...  model=gpt-6-astra          tier='strong'  prompt= 771 completion=1214   # complex_a: explicit escalation
+ts=...  model=gpt-6-astra          tier='strong'  prompt= 439 completion= 971   # complex_b: hard escalation
 ```
 
-**`tier` 为空字符串是有含义的，不是 bug。** 它表示这一轮信号没有形成决定，
-路由器**弃权（fall open）**并按 `picker` 落在了默认层。因此：
+**An empty `tier` means the router abstained.** No signal formed a decision that turn, so it
+**fell open** to the tier named by `picker`. So:
 
-- `tier="strong"` / `"weak"` = 信号或硬规则明确选的层；
-- `tier=""` = 弃权后落到默认层（当前配 `efficient_first`，所以是 efficient）；
-- `/v1/stats` 的 `tiers` 段**只统计前两类**，弃权那部分只出现在 `models` 段。
-  想核对总账就比对 `models[*].calls` 之和与 `total_requests`。
+- `tier="strong"` / `"weak"` = the tier a signal or a hard rule picked explicitly;
+- `tier=""` = abstained and fell to the default tier (`efficient_first` here, so efficient);
+- the `tiers` section of `/v1/stats` **counts only the first two**; abstentions appear in `models`
+  only. To reconcile the totals, compare the sum of `models[*].calls` against `total_requests`.
 
-### 6.4 配置校验（不绑端口）
+### 6.4 Config validation (binds no port)
 
 ```bash
 set -a; . ./.env; set +a
 "$HOME/.cargo/bin/switchyard-server" --config routes.toml --dry-run
-# 期望：server OK: switchyard, switchyard-capable, switchyard-efficient
+# expected: server OK: switchyard, switchyard-capable, switchyard-efficient
 ```
 
-### 6.5 证明密钥没入库
+### 6.5 Proving no key was committed
 
 ```bash
 ./scripts/check-no-secrets.sh
 ```
 
-检查 9 项：敏感文件被 gitignore、未被 git 跟踪、待发布文件无密钥模式、`.env` 的真实值不出现在待发布文件、
-各 `logs/` 目录无密钥、**Git 历史无密钥模式**、**敏感文件从未入库（全历史）**、
-**待发布清单无敏感路径**、**待发布文件与历史无家目录路径/邮箱**。
-只打印文件名和计数，**从不打印命中内容**。
+Covers the publish set (including untracked files) and the full Git history: key patterns, leaks of
+real `.env` values, whether sensitive files were ever committed, sensitive paths, home-directory
+paths, and email addresses. It prints file names and counts only — **never the matched content** —
+and exits 0 on success.
 
 ---
 
-## 7. 路由决策规则（想预测行为就读这节）
+## 7. Routing rules
 
-`stage_router` 的打分公式（来自 `switchyard-libsy 0.2.0` 的 `src/algorithms/util/stage.rs`）：
+The `stage_router` score (from `src/algorithms/util/stage.rs` in `switchyard-libsy 0.2.0`):
 
 ```
 raw  = 0.10 × (severity/0.7 + spinning + exploring − production_intensity)
 conf = |tanh(5 × raw)|
 ```
 
-四个维度都从**工具调用与工具结果**里算，全部只看最近 `recent_turn_window` 条（当前 3）：
+All four dimensions come from **tool calls and tool results**, and all of them look at the last
+`recent_turn_window` entries (3 right now):
 
-| 维度 | 取值 |
+| Dimension | Value |
 |---|---|
-| `severity` | 最近 3 条 tool result 匹配错误表的最高严重度：`0.3` 非零退出 / `0.7` 硬错误 / `1.0` 关键 |
-| `spinning` | `turn_depth ≥ 8` 且最近窗口内**既不产出也不调查**（纯空转） |
-| `exploring` | `turn_depth ≥ 8` 且最近窗口内**只读或只列计划、不写不改** |
-| `production_intensity` | 最近窗口内 `(write + edit)` 占全部工具操作的比例 |
+| `severity` | highest severity matched by the last 3 tool results against the error table: `0.3` non-zero exit / `0.7` hard error / `1.0` critical |
+| `spinning` | `turn_depth ≥ 8` and the window neither produces nor investigates (idling) |
+| `exploring` | `turn_depth ≥ 8` and the window only reads or plans, without writing |
+| `production_intensity` | share of `(write + edit)` among all tool operations in the window |
 
-判定按顺序执行，**先命中先返回**：
+Decisions run in order, **first match wins**:
 
-1. **硬升级** → capable：`severity ≥ 1.0`（OOM、连接被拒等）或命中上下文压缩标记。
-2. **硬降级** → efficient：测试通过 **且** 最近刚写过/改过代码 **且** 窗口内无错误。
-3. **打分**：`conf ≥ confidence_threshold`（当前 `0.5`）才按 `raw` 的符号取层。
-4. **落空**：以上都不成立则弃权，回落到 `picker` 的默认层（当前 `efficient_first` → efficient）。
+1. **Hard escalation** → capable: `severity ≥ 1.0` (OOM, connection refused, …) or a context-compaction marker.
+2. **Hard de-escalation** → efficient: tests pass **and** code was just written or edited **and** the window has no errors.
+3. **Score**: take the sign of `raw` only when `conf ≥ confidence_threshold` (`0.5` right now).
+4. **Fall through**: otherwise the router abstains and drops to the tier named by `picker` (`efficient_first` → efficient).
 
-匹配的关键词表（摘自源码）：OOM 类是 `out of memory` / `memoryerror` / `cannot allocate memory`；
-连接类是 `connection refused` / `econnrefused`；硬错误类有 `traceback (most recent call last)`、
-`assertionerror`、`valueerror:`、`syntaxerror:`、`modulenotfounderror:`、`filenotfounderror:`、
-`no such file or directory`、`timed out` 等；非零退出类是 `exit code 1` / `returned non-zero`。
-工具名决定它是读还是写：`${Read, View, read_file, search_files}` 算读，
-`${Write, create_file, write_file}` 算写，`${Edit, MultiEdit, str_replace, patch}` 算改，
-`Bash` 类则按命令内容判断（`cat >`、`sed -i` 等算写/改）。
+Keyword tables (from the source): the OOM class is `out of memory` / `memoryerror` /
+`cannot allocate memory`; the connection class is `connection refused` / `econnrefused`; the hard-error
+class includes `traceback (most recent call last)`, `assertionerror`, `valueerror:`, `syntaxerror:`,
+`modulenotfounderror:`, `filenotfounderror:`, `no such file or directory`, `timed out`; the non-zero
+exit class is `exit code 1` / `returned non-zero`. Tool names decide read versus write:
+`${Read, View, read_file, search_files}` count as reads, `${Write, create_file, write_file}` as writes,
+`${Edit, MultiEdit, str_replace, patch}` as edits, and `Bash`-style tools are classified from the
+command text (`cat >`, `sed -i`, … count as writes/edits).
 
-**三个反直觉点，配置调优时最容易踩：**
+**Tuning notes:**
 
-- **单个硬错误单独出现时不足以升级。** `severity = 0.7` 单独给 `conf = tanh(0.5) = 0.462 < 0.5`，
-  恰好卡在阈值下面。必须两轴互印证（错误 **加上** 深轮次里只读不写），或者命中硬升级。
-- **错误落在窗口外就完全失效。** `severity` 只看最近 3 条 tool result。第 4 条之前的失败堆栈
-  对路由没有任何影响 —— 这条在真实长会话里非常常见。
-- **`turn_depth < 8` 时 `spinning` / `exploring` 恒为 0**，短会话里只剩 `severity` 一个轴能用，
-  于是几乎永远走第 3/4 步。想让短会话也能升级，要么调低 `confidence_threshold`，
-  要么给 `routes.switchyard` 配上可选的 `llm_fallback`（judge 兜底）。
+- **A single hard error is not enough to escalate.** On its own, `severity = 0.7` gives
+  `conf = tanh(0.5) = 0.462 < 0.5`, just under the threshold. You need two axes corroborating each
+  other (an error **plus** a deep read-only turn), or a hard-escalation match.
+- **Errors outside the window do not affect the score.** `severity` looks at the last 3 tool results
+  only, so a stack trace from the 4th turn back has no effect on routing.
+- **With `turn_depth < 8`, `spinning` and `exploring` are always 0**, leaving `severity` as the only
+  axis in short sessions, where the decision usually stops at step 3 or 4. To let short sessions
+  escalate, either lower `confidence_threshold` or give `routes.switchyard` the optional
+  `llm_fallback` (a judge).
 
-`confidence_threshold` 的经验读法：`~0.3` 一个信号就升级，`~0.5` 需要一个半，`~0.7` 需要两个互印证。
+Rule of thumb for `confidence_threshold`: `~0.3` escalates on one signal, `~0.5` needs one and a half,
+`~0.7` needs two that corroborate each other.
 
-想看到弃权原因和每次的分数，把日志级别打开再发一次请求：
+To see the abstention reason and the per-request score, raise the log level and send the request again:
 
 ```bash
 RUST_LOG=switchyard_server=debug,libsy=debug ./bin/run-switchyard.sh
@@ -429,120 +405,62 @@ RUST_LOG=switchyard_server=debug,libsy=debug ./bin/run-switchyard.sh
 
 ---
 
-## 8. 已知坑
+## 8. Troubleshooting
 
-1. **`nohup ... &` 起的进程会被回收。** 在 Cursor 的终端里用 `nohup` / `&` 脱离终端的进程，
-   会在这条命令结束时被杀掉。要常驻就用 `launchd`（`bin/install-agents.sh`）或 Cursor 托管的后台任务。
+**Upstream connection timeouts.** The logs show
+`utls: dial upstream: dial tcp <IP>:443: connect: operation timed out` with the address landing in a
+network range unrelated to `chatgpt.com`, while `dig` returns a normal address: the process cached a
+stale resolution. `./bin/restart.sh cpa` brings it back.
 
-2. **Codex 登录必须走设备码。** `-codex-login` 依赖 `localhost:1455` 回调 + 进程存活，
-   在非交互环境下必然失败（浏览器报「localhost 拒绝了我们的连接请求」）。用 `-codex-device-login`。
-
-3. **`-codex-login` 的回调服务器临时绑 `*:1455`。** 不是 `127.0.0.1`。只在登录那几十秒存在，
-   但仍建议登录时不要在不可信网络上。设备码流程没有这个问题。
-
-4. **`~/.cli-proxy-api/*.json` 默认权限 644。** CLIProxyAPI 自己写成 world-readable，
-   里面是订阅的 refresh token，必须手动 `chmod 600`。
-
-5. **订阅凭证是高价值目标。** 它等价于你的 ChatGPT 计划登录态。
-   `~/.cli-proxy-api` 和 `.env` 都不要备份到公开位置、不要贴给任何人。CLIProxyAPI 只在回环监听，
-   这是它能安全留在本机的前提。
-
-6. **不要指望 CLIProxyAPI 与 Codex CLI 共用同一个 refresh token。** 设备码登录会新建一份独立授权，
-   所以不会影响你已有的 Codex CLI / ChatGPT.app 登录态；反过来，如果手动把 `~/.codex/auth.json`
-   复制过去，两处刷新时可能互相把对方踢下线。
-
-7. **`.gitignore` 的 `**/*secret*` 会误伤自己的脚本。** 它会把 `scripts/init-secrets.sh`、
-   `scripts/check-no-secrets.sh` 也排除掉，已用 `!` 例外修回。
-
-8. **不要在链路里加代理。** 所有包装脚本都显式设 `NO_PROXY=127.0.0.1,localhost`，
-   `cliproxyapi/config.yaml` 里 `proxy-url` 留空。回环请求本来就该直连；
-   加了代理会让本机请求绕远路，还会掩盖 §8 第 17 条那类解析问题。
-
-9. **Switchyard 是 pre-1.0，API 会变。** 当前锁定 `switchyard-server 0.2.0`，
-   用 Rust 1.96.1 工具链编译安装（`cargo +1.96.1 install --locked switchyard-server --version 0.2.0`）。
-   升级前先跑 `--dry-run` 验证 `routes.toml` 还认不认。
-
-10. **`routes.toml` 里的模型 id 要与上游实际可用的一致。**
-    capable 的 id 来自 `GET http://127.0.0.1:8317/v1/models`；
-    efficient 的 id 要与你 OpenCode Go 订阅里实际有的模型一致，猜错会得到 `Invalid API key` 或 `model not found`。
-
-11. **`/v1/stats` 的 `tiers` 段只统计「信号明确决策」的轮次。** 弃权后落到默认层的那些轮次
-    不会出现在 `tiers` 里（`routing.jsonl` 里它们的 `tier` 是空字符串）。
-    真实会话里弃权非常常见，所以**不要拿 `tiers.weak.calls` 当作 efficient 的总量**，
-    要核对就用 `models[*].calls` 之和对比 `total_requests`。
-    用 `switchyard-capable` / `switchyard-efficient` 直通时 `tiers` 恒为空，只能看 `models` 段。
-
-12. **自然语言写「这是个很复杂的任务」不会升级。** 分层只认工具信号，
-    没有 tool call / tool result 的请求一律弃权回落到默认层。
-    手动测路由时不要用一句话去试，用 `scripts/gen-routing-fixtures.py` 造的多轮请求。
-
-13. **登录/首次配置类的一次性命令，别用 `nohup ... &`。** 它们会和常驻服务一样被回收。
-    真正常驻的只有 launchd 管的两个服务（`bin/install-agents.sh`）。
-
-14. **Codex CLI 不认 `OPENAI_BASE_URL`。** 这是最容易踩的一个：它只从 `model_providers`
-    配置读 base URL，环境变量里没有这个开关。别按 OpenAI SDK 的习惯去设它，会静默连回官方端点。
-
-15. **`codex exec` 会打印 `Model metadata for switchyard not found`。** 因为 `switchyard`
-    是网关的路由名而不是真实模型名，Codex 的模型目录里当然没有。只是告警，不影响调用。
-
-16. **真实客户端的首轮请求几乎总是落到 efficient。** Claude Code 的系统提示约 24k tokens，
-    但里面没有任何 tool result，打分器无依据可判 → 弃权 → 回落到 `efficient_first`。
-    分层只在**工具跑起来之后**才真正开始起作用，第一轮落到便宜模型是设计如此，不是配置错了。
-
-17. **`dial tcp <某个不对的 IP>:443: operation timed out` 要重启 CLIProxyAPI。**
-    在 chatgpt.com 解析被间歇性污染的网络里，CLIProxyAPI 会把一份错的解析结果缓存到进程里，
-    之后一直连那个死地址。典型症状：日志报 `utls: dial upstream: dial tcp 31.13.75.5:443:
-    connect: operation timed out`（`31.13.x.x` 是 Meta 的地址段，不可能是 chatgpt.com），
-    而此时 `dig chatgpt.com` 返回的是正确的 Cloudflare IP。Go 运行时不会自动丢掉失败过的地址，
-    只能重启进程刷新：
-
-    ```bash
-    ./bin/restart.sh cpa        # 等价于 launchctl kickstart -k gui/$(id -u)/com.local.cliproxyapi
-    ```
-
-    注意这**不是**配置问题，也不是网络完全不通 —— 是解析结果被换掉了。
-    本部署刻意不引入代理来绕过它，所以这条通路依赖你的网络环境能稳定解析到 chatgpt.com。
-
-18. **CLIProxyAPI 的错误日志会把整个请求体落盘。** `cliproxyapi/logs/error-*.log` 是请求失败时的转储，
-    里面除了 `Authorization: Bearer <本机口令>`，还有**完整的客户端请求体**（系统提示、对话内容），
-    单个文件可达数百 KB。`logs/` 与 `cliproxyapi/logs/` 都已 gitignore，不会随发布出去；
-    但这些文件等同于你的对话记录，排查完可以直接删掉，也别跟着目录一起打包外传。
+**`cliproxyapi/logs/error-*.log` dumps whole request bodies.** When a request fails, CLIProxyAPI writes
+the `Authorization` header and the complete request body (system prompt, conversation) to disk; a single
+file can reach hundreds of KB. They are gitignored; treat them as your conversation records and delete
+them once you are done debugging.
 
 ---
 
-## 9. 第三方组件与许可
+## 9. Third-party components and licenses
 
-本仓库是**部署脚本 + 配置模板 + 运维笔记**，不含上游服务的源码，也不重新分发它们的二进制；
-所有上游都从官方渠道自行安装（见文首「环境要求」）。它们各自独立授权，请分别遵守：
+This repository is **deployment scripts + configuration templates + operations notes**. It contains no
+upstream source code and redistributes no upstream binaries; install every upstream from its official
+channel (see "Requirements" above). Each is licensed independently — comply with each:
 
-| 组件 | 在本项目里的作用 | 许可与来源 |
+| Component | Role here | License and source |
 |---|---|---|
-| CLIProxyAPI | 把 Codex 等订阅封装成本机 OpenAI 兼容端点（`127.0.0.1:8317`） | MIT · Copyright (c) Luis Pater / Router-For.ME · <https://github.com/router-for-me/CLIProxyAPI> |
-| Switchyard（`switchyard-server`、`switchyard-libsy`） | 分层路由服务器与 `stage_router` 算法库（`127.0.0.1:4000`） | Apache-2.0 · NVIDIA Corporation · <https://github.com/NVIDIA-NeMo/Switchyard> |
-| Codex / ChatGPT 订阅 | capable 层的上游模型来源 | OpenAI 服务条款 |
-| OpenCode Go | efficient 层的上游模型来源 | 该服务自身的条款 |
-| Cursor / Claude Code / Codex CLI | 被接入的客户端，不属于本项目 | 各自许可 |
+| CLIProxyAPI | wraps Codex and other subscriptions into a local OpenAI-compatible endpoint (`127.0.0.1:8317`) | MIT · Copyright (c) Luis Pater / Router-For.ME · <https://github.com/router-for-me/CLIProxyAPI> |
+| Switchyard (`switchyard-server`, `switchyard-libsy`) | tiered routing server and the `stage_router` algorithm library (`127.0.0.1:4000`) | Apache-2.0 · NVIDIA Corporation · <https://github.com/NVIDIA-NeMo/Switchyard> |
+| Codex / ChatGPT subscription | upstream model source for the capable tier | OpenAI terms of service |
+| OpenCode Go | upstream model source for the efficient tier | that service's own terms |
 
-本仓库自身以 **MIT** 许可发布，全文见 `LICENSE`。
+This repository itself is released under the **MIT** license; see `LICENSE` for the full text.
 
-§7 里 `stage_router` 的打分公式与关键词表摘录自 `switchyard-libsy 0.2.0` 源码（Apache-2.0，许可全文见上游仓库），
-只用于解释行为；需要权威定义请以上游源码为准。
+The `stage_router` formula and keyword tables in §7 are excerpts from the `switchyard-libsy 0.2.0`
+source (Apache-2.0, full text in the upstream repository) and serve to explain behavior; treat the
+upstream source as authoritative.
 
 ---
 
-## 10. 免责与使用边界
+## 10. Disclaimer and scope
 
-- **非官方**：本项目与 OpenAI、NVIDIA、OpenCode、Anthropic、Cursor 等公司及其产品没有隶属、赞助或背书关系；
-  文中出现的产品名仅为说明用途，商标归各自所有者。
-- **上游条款自负**：把订阅凭据（ChatGPT 计划、OpenCode Go 等）转换成通用 API 端点再供其他客户端调用，
-  可能受到上游服务条款的限制。请先确认你所用账号的条款允许，再照本文部署；作者不对账号风控或封禁负责。
-- **只用于本机单用户**：网关自身**没有入站鉴权**、两个端口都只绑 `127.0.0.1`（见 §1）。
-  不要改成 `0.0.0.0`，也不要部署在共享机器或多人可访问的网段上。
-- **凭据是你的责任**：仓库不含任何密钥（`scripts/check-no-secrets.sh` 可自查）。属于你自己的高价值文件有
-  `.env`、`cliproxyapi/config.yaml`、`~/.cli-proxy-api/*.json` 三处 —— 别提交、别外传、别放进公开备份；
-  一旦怀疑泄漏，请到上游重新签发。
-- **用 git 发布，不要打包目录**：`.env`、`cliproxyapi/config.yaml`、`logs/`（含 `cliproxyapi/logs/` 的请求转储）
-  就躺在工作目录里，把整个文件夹压成 zip 发给别人等同于泄漏凭据与对话记录。分享与备份一律走 `git push`；
-  发布前先跑 `./scripts/check-no-secrets.sh`（含 Git 历史扫描）。
-- **网络前提**：capable 层要求本机能稳定直连 `chatgpt.com`（§8 第 17 条列了常见的解析失败形态）。
-- **无担保**：按 MIT 条款「as is」提供，作者不承担使用或误用造成的任何损失。
+- **Unofficial**: this project is not affiliated with, sponsored by, or endorsed by OpenAI, NVIDIA,
+  OpenCode, Anthropic, or their products; product names appear for identification only, and trademarks
+  belong to their respective owners.
+- **Upstream terms are your responsibility**: turning subscription credentials (a ChatGPT plan, OpenCode
+  Go, …) into a general-purpose API endpoint for other clients may conflict with those services' terms.
+  Confirm your account's terms allow it before deploying this way; the author is not responsible for
+  account risk controls or bans.
+- **Single local user only**: the gateway has **no inbound authentication** and both ports bind
+  `127.0.0.1` (see §1). Do not change them to `0.0.0.0`, and do not deploy on shared machines or on
+  networks other people can reach.
+- **Credentials are your responsibility**: the high-value files that belong to you are `.env`,
+  `cliproxyapi/config.yaml`, and `~/.cli-proxy-api/*.json` — do not commit them, share them, or put them
+  in public backups; if you suspect a leak, reissue the credential upstream.
+- **Publish with git, not by zipping the directory**: `.env`, `cliproxyapi/config.yaml`, and `logs/`
+  (including the request dumps in `cliproxyapi/logs/`) sit right there in the working directory, so
+  zipping the folder and sending it to someone leaks credentials and conversation records. Share and
+  back up with `git push` only, and run `./scripts/check-no-secrets.sh` (it scans Git history too)
+  before publishing.
+- **Network requirement**: the capable tier needs a stable direct connection to `chatgpt.com` (see §8
+  for handling connection timeouts).
+- **No warranty**: provided "as is" under the MIT terms; the author accepts no liability for any loss
+  arising from use or misuse.
