@@ -56,4 +56,7 @@ for i in $(seq 1 30); do
 done
 
 echo
-echo "运行 ./bin/status.sh 查看详情。"
+"$PROJ/bin/config-hints.sh"
+
+echo
+echo "运行 ./bin/status.sh 查看详情，./bin/logs.sh 跟随日志。"

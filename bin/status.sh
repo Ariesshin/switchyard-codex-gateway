@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # 查看/管理两个服务的运行状态
 #
-#   ./bin/status.sh          打印状态摘要
+#   ./bin/status.sh          打印状态摘要 + 客户端配置
+#   ./bin/status.sh brief    只打印可直接复制的客户端命令
 set -euo pipefail
 
 PROJ="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -39,3 +40,6 @@ curl -sS --noproxy '*' -o /dev/null -w "http=%{http_code}\n" --max-time 8 \
 printf "  Switchyard  /health    : "
 curl -sS --noproxy '*' -o /dev/null -w "http=%{http_code}\n" --max-time 8 \
   http://127.0.0.1:4000/health 2>&1 || echo "不可达"
+
+echo
+"$PROJ/bin/config-hints.sh" "${1:-full}"

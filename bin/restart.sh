@@ -24,7 +24,8 @@ restart_one() {
     echo "  已重启 com.local.$name（launchd）"
   else
     "$PROJ/bin/stop.sh" >/dev/null 2>&1 || true
-    "$PROJ/bin/start.sh"
+    # start.sh 结束时会打印客户端配置；这里已经在重启流程里，关掉避免重复刷屏
+    SWITCHYARD_CONFIG_HINTS=off "$PROJ/bin/start.sh"
     echo "  已重启 $name（手跑模式）"
   fi
 }
