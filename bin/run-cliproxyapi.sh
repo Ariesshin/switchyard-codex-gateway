@@ -8,7 +8,7 @@ set -euo pipefail
 PROJ="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENV_FILE="$PROJ/.env"
 CONF="$PROJ/cliproxyapi/config.yaml"
-BIN="/opt/homebrew/bin/cliproxyapi"
+BIN="${CLIPROXYAPI_BIN:-$(command -v cliproxyapi || echo /opt/homebrew/bin/cliproxyapi)}"
 
 [ -f "$ENV_FILE" ] || { echo "缺少 $ENV_FILE（从 .env.example 复制并填写）" >&2; exit 1; }
 [ -f "$CONF" ]     || { echo "缺少 $CONF（从 cliproxyapi/config.yaml.example 复制并填写）" >&2; exit 1; }
@@ -22,7 +22,7 @@ set -a
 . "$ENV_FILE"
 set +a
 
-# 本机回环一律直连，不绕任何代理（本机不允许开代理）
+# 回环一律直连：不在链路里引入代理
 export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"
 export no_proxy="$NO_PROXY"
 

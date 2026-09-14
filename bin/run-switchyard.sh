@@ -23,7 +23,7 @@ set -a
 . "$ENV_FILE"
 set +a
 
-# 本机回环一律直连，不绕任何代理（本机不允许开代理）
+# 回环一律直连：不在链路里引入代理
 export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"
 export no_proxy="$NO_PROXY"
 
