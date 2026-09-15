@@ -49,11 +49,14 @@ CLIProxyAPI 从 `PATH` 找（找不到时回退 `/opt/homebrew/bin/cliproxyapi`�
      └────────┬─────────┘          └────────┬─────────┘
               │                             │
               ▼                             ▼
-     opencode.ai/zen/go/v1      CLIProxyAPI ── 127.0.0.1:8317
-     （便宜订阅，按量计费）      内部驱动官方 codex 客户端
-                                         │
-                                         ▼
-                              Codex 订阅（ChatGPT 计划）
+     opencode.ai/zen/go/v1        reasoning 垫片 ── 127.0.0.1:8318
+     （便宜订阅，按量计费）                 │
+                                          ▼
+                              CLIProxyAPI ── 127.0.0.1:8317
+                              内部驱动官方 codex 客户端
+                                          │
+                                          ▼
+                                Codex 订阅（ChatGPT 计划）
 ```
 
 **两个层各自是什么**
@@ -68,9 +71,16 @@ CLIProxyAPI 从 `PATH` 找（找不到时回退 `/opt/homebrew/bin/cliproxyapi`�
 | 服务 | 地址 | 说明 |
 |---|---|---|
 | Switchyard | `127.0.0.1:4000` | 客户端连这个 |
-| CLIProxyAPI | `127.0.0.1:8317` | 只被 Switchyard 调用，客户端不需要直连 |
+| reasoning 垫片 | `127.0.0.1:8318` | Switchyard 调它，它转发给 CLIProxyAPI |
+| CLIProxyAPI | `127.0.0.1:8317` | 只被垫片调用，客户端不需要直连 |
 
-两个端口都只绑回环。**Switchyard 自身没有入站鉴权**（它只为本地单用户设计），
+**capable 侧的 reasoning 垫片**（`bin/run-capable-shim.sh` + `scripts/capable-reasoning-shim.py`）
+夹在 Switchyard 与 CLIProxyAPI 之间，只做一件事：把响应里空的 `reasoning_content` 填成占位值。
+Codex 不产出这个字段，而 efficient 层的 deepseek 是思考模型——它要求以工具结果结尾的续轮里，
+发出工具调用的那条 assistant 消息带上 `reasoning_content`，缺了就报 400（见 §8）。
+垫片让客户端有值可存、可回传，`stage_router` 的判定逻辑不受影响。
+
+三个端口都只绑回环。**Switchyard 自身没有入站鉴权**（它只为本地单用户设计），
 所以绝对不要把它改成 `0.0.0.0`。要远端访问就走 Tailscale / 内网端口转发。
 
 ---
@@ -97,14 +107,17 @@ CLIProxyAPI 从 `PATH` 找（找不到时回退 `/opt/homebrew/bin/cliproxyapi`�
 │   ├── logs.sh               # 看日志
 │   ├── run-cliproxyapi.sh    # CLIProxyAPI 启动包装（从 .env 读密钥）
 │   ├── run-switchyard.sh     # Switchyard 启动包装（从 .env 读密钥）
+│   ├── run-capable-shim.sh   # reasoning 垫片启动包装（见 §1）
 │   ├── install-agents.sh     # 安装 launchd 代理（开机自启、崩溃自拉）
 │   └── uninstall-agents.sh   # 卸载 launchd 代理
 ├── launchd/
 │   ├── com.local.cliproxyapi.plist
+│   ├── com.local.capable-shim.plist
 │   └── com.local.switchyard.plist
 ├── scripts/
 │   ├── init-secrets.sh           # 生成 .env / config.yaml，隐藏提示索取密钥
 │   ├── check-no-secrets.sh       # 证明密钥不在任何入库文件里
+│   ├── capable-reasoning-shim.py # 补齐 capable 响应里空的 reasoning_content（见 §1）
 │   └── gen-routing-fixtures.py   # 生成分层路由验收用的四个请求体
 └── logs/                         # 运行产物（已 gitignore）
 ```
@@ -387,6 +400,12 @@ RUST_LOG=switchyard_server=debug,libsy=debug ./bin/run-switchyard.sh
 
 ## 8. 故障排查
 
+**efficient 层报 `The reasoning_content in the thinking mode must be passed back to the API`。**
+deepseek 是思考模型，它要求以工具结果结尾的续轮里，发出工具调用的那条 assistant 消息带上
+`reasoning_content`；而 capable 层的 Codex 不产出这个字段，于是「capable 轮之后紧跟一次
+被路由到 efficient 的工具续轮」就会踩中。§1 的垫片正是为它而设：先看 `./bin/status.sh`
+里 8318 是否在监听，没起来就 `./bin/restart.sh shim`，或重装代理。
+
 **上游连接超时。** 日志里出现 `utls: dial upstream: dial tcp <IP>:443: connect: operation timed out`，
 地址落在与 `chatgpt.com` 无关的网段，同时 `dig` 返回的地址正常：这是进程内缓存了一份失效的解析结果，
 `./bin/restart.sh cpa` 重启即恢复。
@@ -422,7 +441,7 @@ RUST_LOG=switchyard_server=debug,libsy=debug ./bin/run-switchyard.sh
   文中出现的产品名仅为说明用途，商标归各自所有者。
 - **上游条款自负**：把订阅凭据（ChatGPT 计划、OpenCode Go 等）转换成通用 API 端点再供其他客户端调用，
   可能受到上游服务条款的限制。请先确认你所用账号的条款允许，再照本文部署；作者不对账号风控或封禁负责。
-- **只用于本机单用户**：网关自身**没有入站鉴权**、两个端口都只绑 `127.0.0.1`（见 §1）。
+- **只用于本机单用户**：网关自身**没有入站鉴权**、三个端口都只绑 `127.0.0.1`（见 §1）。
   不要改成 `0.0.0.0`，也不要部署在共享机器或多人可访问的网段上。
 - **凭据是你的责任**：属于你自己的高价值文件有 `.env`、`cliproxyapi/config.yaml`、`~/.cli-proxy-api/*.json`
   三处 —— 别提交、别外传、别放进公开备份；一旦怀疑泄漏，请到上游重新签发。

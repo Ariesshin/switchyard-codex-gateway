@@ -6,8 +6,8 @@
 set -euo pipefail
 
 PROJ="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-LABELS=("com.local.cliproxyapi" "com.local.switchyard")
-PORTS=(8317 4000)
+LABELS=("com.local.cliproxyapi" "com.local.capable-shim" "com.local.switchyard")
+PORTS=(8317 8318 4000)
 
 echo "=== launchd 代理 ==="
 for L in "${LABELS[@]}"; do

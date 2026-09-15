@@ -17,7 +17,7 @@ UID_NUM="$(id -u)"
 mkdir -p "$AGENTS" "$PROJ/logs"
 chmod +x "$PROJ"/bin/*.sh
 
-for name in cliproxyapi switchyard; do
+for name in cliproxyapi capable-shim switchyard; do
   label="com.local.$name"
   src="$PROJ/launchd/$label.plist"
   dst="$AGENTS/$label.plist"

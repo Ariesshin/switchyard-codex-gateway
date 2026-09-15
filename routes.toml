@@ -19,10 +19,14 @@ api_key_env = "OPENCODE_GO_API_KEY"
 extra_headers = { "x-opencode-session" = "switchyard-local", "user-agent" = "switchyard-local/0.2.0" }
 max_retries = 2
 
-# capable 层：CLIProxyAPI 包装的本机 Codex 订阅端点（仅 127.0.0.1）
+# capable 层：CLIProxyAPI 包装的本机 Codex 订阅端点（仅 127.0.0.1）。
+# base_url 指向 bin/run-capable-shim.sh 起的垫片（8318），由它转发到 CLIProxyAPI（8317）。
+# 垫片只做一件事：把响应里空的 reasoning_content 填成占位值——Codex 不产出该字段，
+# 而 efficient 层的 deepseek 是思考模型，工具续轮要求回传它，否则报 400。
+# 详见 scripts/capable-reasoning-shim.py 的说明。
 [llm_clients.cliproxy]
 format = "openai_chat"
-base_url = "http://127.0.0.1:8317/v1"
+base_url = "http://127.0.0.1:8318/v1"
 api_key_env = "CLIPROXY_API_KEY"
 max_retries = 2
 

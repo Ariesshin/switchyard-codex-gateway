@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- 模板：__PROJ__ 由 bin/install-agents.sh 替换为项目绝对路径。 -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.local.capable-shim</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__PROJ__/bin/run-capable-shim.sh</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>__PROJ__</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>StandardOutPath</key>
+  <string>__PROJ__/logs/capable-shim.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>__PROJ__/logs/capable-shim.err.log</string>
+</dict>
+</plist>

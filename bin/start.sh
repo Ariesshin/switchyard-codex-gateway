@@ -37,11 +37,13 @@ start_bg() {
 if [ -f "$HOME/Library/LaunchAgents/com.local.cliproxyapi.plist" ]; then
   echo "模式：launchd 代理"
   start_agent com.local.cliproxyapi
+  start_agent com.local.capable-shim
   start_agent com.local.switchyard
 else
   echo "模式：后台手跑（未安装 launchd 代理）"
-  start_bg cliproxyapi "$PROJ/bin/run-cliproxyapi.sh"
-  start_bg switchyard  "$PROJ/bin/run-switchyard.sh"
+  start_bg cliproxyapi  "$PROJ/bin/run-cliproxyapi.sh"
+  start_bg capable-shim "$PROJ/bin/run-capable-shim.sh"
+  start_bg switchyard   "$PROJ/bin/run-switchyard.sh"
 fi
 
 echo

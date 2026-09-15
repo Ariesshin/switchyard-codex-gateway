@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # 重启服务栈
 #
-#   ./bin/restart.sh           两个服务都重启（先 Switchyard 再 CLIProxyAPI）
+#   ./bin/restart.sh           三个服务都重启（先 CLIProxyAPI，再垫片，最后 Switchyard）
 #   ./bin/restart.sh cpa       只重启 CLIProxyAPI
 #   ./bin/restart.sh sy        只重启 Switchyard
+#   ./bin/restart.sh shim      只重启 reasoning 垫片
 #
 # 什么时候需要单独重启 CLIProxyAPI：
 #   日志里报 `utls: dial upstream: dial tcp <IP>:443: connect: operation timed out` 时，
@@ -31,10 +32,12 @@ restart_one() {
 
 case "${1:-all}" in
   cpa|cliproxyapi) restart_one cliproxyapi ;;
+  shim|capable-shim) restart_one capable-shim ;;
   sy|switchyard)   restart_one switchyard ;;
   all|*)
     # 先停 Switchyard：避免它在 CLIProxyAPI 尚未就绪时把请求打过去。
     restart_one cliproxyapi
+    restart_one capable-shim
     restart_one switchyard
     ;;
 esac

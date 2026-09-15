@@ -53,11 +53,14 @@ defaults to `$HOME/.cargo/bin/switchyard-server`. Set `CLIPROXYAPI_BIN` / `SWITC
      └────────┬─────────┘          └────────┬─────────┘
               │                             │
               ▼                             ▼
-     opencode.ai/zen/go/v1      CLIProxyAPI ── 127.0.0.1:8317
-     (cheap subscription)       drives the official codex client
-                                         │
-                                         ▼
-                              Codex subscription (ChatGPT plan)
+     opencode.ai/zen/go/v1      reasoning shim ── 127.0.0.1:8318
+     (cheap subscription)                  │
+                                          ▼
+                              CLIProxyAPI ── 127.0.0.1:8317
+                              drives the official codex client
+                                          │
+                                          ▼
+                                Codex subscription (ChatGPT plan)
 ```
 
 **What each tier is**
@@ -74,9 +77,17 @@ defaults to `$HOME/.cargo/bin/switchyard-server`. Set `CLIPROXYAPI_BIN` / `SWITC
 | Service | Address | Notes |
 |---|---|---|
 | Switchyard | `127.0.0.1:4000` | clients connect here |
-| CLIProxyAPI | `127.0.0.1:8317` | called by Switchyard only; clients never need it |
+| reasoning shim | `127.0.0.1:8318` | Switchyard calls it; it forwards to CLIProxyAPI |
+| CLIProxyAPI | `127.0.0.1:8317` | called by the shim only; clients never need it |
 
-Both ports bind to loopback only. **Switchyard has no inbound authentication** (it is built for a
+**The capable-side reasoning shim** (`bin/run-capable-shim.sh` + `scripts/capable-reasoning-shim.py`)
+sits between Switchyard and CLIProxyAPI and does one thing: it fills an empty `reasoning_content` in a
+response with a placeholder. Codex never emits that field, while the efficient tier's deepseek is a
+thinking model that requires the assistant message holding the tool calls to carry `reasoning_content`
+in any tool-continuation request — without it the upstream returns 400 (see §8). The shim gives the
+client a value to store and send back; the `stage_router` logic is unaffected.
+
+All three ports bind to loopback only. **Switchyard has no inbound authentication** (it is built for a
 single local user), so never change it to `0.0.0.0`. For remote access, use Tailscale or a forwarded
 port on your LAN.
 
@@ -104,14 +115,17 @@ port on your LAN.
 │   ├── logs.sh               # tail logs
 │   ├── run-cliproxyapi.sh    # CLIProxyAPI launcher (reads keys from .env)
 │   ├── run-switchyard.sh     # Switchyard launcher (reads keys from .env)
+│   ├── run-capable-shim.sh   # reasoning shim launcher (see §1)
 │   ├── install-agents.sh     # install the launchd agents (start at login, restart on crash)
 │   └── uninstall-agents.sh   # remove the launchd agents
 ├── launchd/
 │   ├── com.local.cliproxyapi.plist
+│   ├── com.local.capable-shim.plist
 │   └── com.local.switchyard.plist
 ├── scripts/
 │   ├── init-secrets.sh           # generate .env / config.yaml, prompt for keys without echo
 │   ├── check-no-secrets.sh       # prove no key reached any committed file
+│   ├── capable-reasoning-shim.py # fill in the empty reasoning_content of capable responses (see §1)
 │   └── gen-routing-fixtures.py   # build the four request bodies for tier-routing acceptance
 └── logs/                         # runtime output (gitignored)
 ```
@@ -408,6 +422,13 @@ RUST_LOG=switchyard_server=debug,libsy=debug ./bin/run-switchyard.sh
 
 ## 8. Troubleshooting
 
+**The efficient tier returns `The reasoning_content in the thinking mode must be passed back to the API`.**
+deepseek is a thinking model: in any request that ends with a tool result, the assistant message that
+issued the tool calls must carry `reasoning_content`. Codex, the capable tier, never emits that field,
+so the combination "a capable turn immediately followed by an efficient tool continuation" hits it.
+The shim in §1 exists for exactly this: check that 8318 is listening in `./bin/status.sh`, and if it is
+not, run `./bin/restart.sh shim` or reinstall the agents.
+
 **Upstream connection timeouts.** The logs show
 `utls: dial upstream: dial tcp <IP>:443: connect: operation timed out` with the address landing in a
 network range unrelated to `chatgpt.com`, while `dig` returns a normal address: the process cached a
@@ -450,7 +471,7 @@ upstream source as authoritative.
   Go, …) into a general-purpose API endpoint for other clients may conflict with those services' terms.
   Confirm your account's terms allow it before deploying this way; the author is not responsible for
   account risk controls or bans.
-- **Single local user only**: the gateway has **no inbound authentication** and both ports bind
+- **Single local user only**: the gateway has **no inbound authentication** and all three ports bind
   `127.0.0.1` (see §1). Do not change them to `0.0.0.0`, and do not deploy on shared machines or on
   networks other people can reach.
 - **Credentials are your responsibility**: the high-value files that belong to you are `.env`,

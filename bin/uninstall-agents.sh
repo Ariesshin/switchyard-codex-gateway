@@ -7,7 +7,7 @@ set -euo pipefail
 AGENTS="$HOME/Library/LaunchAgents"
 UID_NUM="$(id -u)"
 
-for name in switchyard cliproxyapi; do
+for name in switchyard capable-shim cliproxyapi; do
   label="com.local.$name"
   dst="$AGENTS/$label.plist"
   launchctl bootout "gui/$UID_NUM/$label" 2>/dev/null || true
