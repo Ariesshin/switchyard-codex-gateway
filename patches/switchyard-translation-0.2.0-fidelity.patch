@@ -1,0 +1,405 @@
+--- a/src/codecs/responses/buffered.rs
++++ b/src/codecs/responses/buffered.rs
+@@ -1,2 +1,3 @@
++// Modified by Switchyard Gateway: preserve message, tool and image content.
+ // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ // SPDX-License-Identifier: Apache-2.0
+@@ -324,7 +325,13 @@
+                     )?;
+                     continue;
+                 };
+-                match item.get("type").and_then(Value::as_str) {
++                // Responses also accepts a message with role + content and no type.
++                let kind = item.get("type").and_then(Value::as_str).or_else(|| {
++                    (!item.contains_key("type") && item.contains_key("role")
++                        && item.contains_key("content"))
++                        .then_some("message")
++                });
++                match kind {
+                     Some("message") => {
+                         let role = request_role_from_responses(
+                             item.get("role").and_then(Value::as_str),
+@@ -413,10 +420,12 @@
+                             .and_then(Value::as_str)
+                             .unwrap_or_default()
+                             .to_string();
+-                        let output_text = item.get("output").map(json_string).unwrap_or_default();
++                        let output = item.get("output").unwrap_or(&Value::Null);
++                        let content = if output.is_array() { decode_responses_content(output) }
++                            else { vec![ContentBlock::Text { text: json_string(output) }] };
+                         pending_tool_outputs.push(ToolResult {
+                             tool_call_id,
+-                            content: vec![ContentBlock::Text { text: output_text }],
++                            content,
+                             is_error: None,
+                         });
+                     }
+@@ -889,19 +898,24 @@
+         if content.is_empty() {
+             continue;
+         }
+-        if content.iter().any(|block| {
+-            matches!(
+-                block,
+-                ContentBlock::ToolCall(_) | ContentBlock::ToolResult(_)
+-            )
+-        }) {
+-            encoded.extend(content.iter().filter_map(encode_responses_special_input));
+-            continue;
+-        }
++        // Preserve visible blocks even when the same assistant message contains
++        // tool calls. Flush before each special item to retain original order.
+         let mut visible_content = Vec::new();
+         let mut emitted_special = false;
+         for block in &content {
+-            if let Some(item) = encode_responses_special_input(block) {
++            if let Some(mut item) = encode_responses_special_input(block) {
++                if let ContentBlock::ToolResult(result) = block {
++                    item["output"] = encode_responses_content(&result.content, diagnostics, policy)?;
++                }
++                if !visible_content.is_empty() {
++                    let visible = encode_responses_content(&visible_content, diagnostics, policy)?;
++                    encoded.push(json!({
++                        "type": "message",
++                        "role": role_to_responses(message.role),
++                        "content": visible,
++                    }));
++                    visible_content.clear();
++                }
+                 encoded.push(item);
+                 emitted_special = true;
+             } else {
+@@ -981,7 +995,16 @@
+                 blocks.push(json!({"type": "refusal", "refusal": text}));
+             }
+             ContentBlock::Image { source } => {
+-                blocks.push(json!({"type": "input_image", "image_url": source}));
++                let image_url = match source {
++                    crate::llm::ImageSource::Url { url, .. } => Value::String(url.clone()),
++                    crate::llm::ImageSource::Base64 { media_type, data } => Value::String(format!("data:{};base64,{data}", media_type.as_deref().unwrap_or("image/png"))),
++                    crate::llm::ImageSource::Raw(raw) => {
++                        if let Some(url) = raw.get("url").and_then(Value::as_str) { Value::String(url.to_string()) }
++                        else if let Some(data) = raw.get("data").and_then(Value::as_str) { Value::String(format!("data:{};base64,{data}",raw.get("media_type").and_then(Value::as_str).unwrap_or("image/png"))) }
++                        else { return Err(TranslationError::Other("unsupported Responses image source".to_string())); }
++                    }
++                };
++                blocks.push(json!({"type": "input_image", "image_url": image_url}));
+             }
+             ContentBlock::Audio { source } => blocks.push(match source {
+                 MediaSource::Raw(raw) => json!({"type": "input_text", "text": json_string(raw)}),
+--- a/src/codecs/responses/stream.rs
++++ b/src/codecs/responses/stream.rs
+@@ -1,2 +1,3 @@
++// Modified by Switchyard Gateway: track tool deltas and upstream termination.
+ // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ // SPDX-License-Identifier: Apache-2.0
+@@ -101,7 +102,13 @@
+                 })
+                 .unwrap_or_default()
+         }
+-        Some("response.output_item.added") => decode_responses_output_item_added(event),
++        Some("response.output_item.added") => {
++            if let Some(item) = event.get("item").filter(|item| item["type"] == "function_call") {
++                let index = event.get("output_index").and_then(Value::as_u64).unwrap_or(0) as usize;
++                state.response_input_arguments.insert(index, item.get("arguments").and_then(Value::as_str).unwrap_or("").to_string());
++            }
++            decode_responses_output_item_added(event)
++        },
+         Some("response.function_call_arguments.delta") => {
+             let output_index = event
+                 .get("output_index")
+@@ -111,6 +118,7 @@
+                 .get("delta")
+                 .and_then(Value::as_str)
+                 .map(|delta| {
++                    state.response_input_arguments.entry(output_index as usize).or_default().push_str(delta);
+                     vec![LlmResponseChunk::ToolCallDelta {
+                         index: output_index as usize,
+                         id: None,
+@@ -134,13 +142,32 @@
+                 state.saw_backend_usage = true;
+                 out.push(LlmResponseChunk::Usage(usage));
+             }
+-            out.push(LlmResponseChunk::MessageStop { reason: None });
++            let has_tools = !state.response_input_arguments.is_empty()
++                || event.get("response").and_then(|r| r.get("output")).and_then(Value::as_array)
++                    .is_some_and(|items| items.iter().any(|item| item["type"] == "function_call"));
++            out.push(LlmResponseChunk::MessageStop {
++                reason: Some(if has_tools { "tool_use" } else { "end_turn" }.to_string()),
++            });
+             out
+         }
+-        // Carries the Anthropic spelling because every encoder already maps it.
+-        Some("response.incomplete") => vec![LlmResponseChunk::MessageStop {
+-            reason: Some("max_tokens".to_string()),
+-        }],
++        Some("response.failed") => {
++            let error = event.get("response").and_then(|r| r.get("error"));
++            let code = error.and_then(|e| e.get("code")).and_then(Value::as_str).unwrap_or("unknown");
++            let message = error.and_then(|e| e.get("message")).and_then(Value::as_str).unwrap_or("Responses upstream failed");
++            let label = if code == "server_error" { "upstream server error 502" } else { "upstream response failed" };
++            vec![LlmResponseChunk::StreamError { message: format!("{label} ({code}): {message}") }]
++        }
++        // Only a token limit maps to length; a content-filter interruption is
++        // not max_tokens, and an unknown incomplete reason is not success.
++        Some("response.incomplete") => {
++            let reason = event.get("response").and_then(|r|r.get("incomplete_details"))
++                .and_then(|d|d.get("reason")).and_then(Value::as_str);
++            match reason {
++                Some("max_output_tokens") | None => vec![LlmResponseChunk::MessageStop { reason: Some("max_tokens".to_string()) }],
++                Some("content_filter") => vec![LlmResponseChunk::MessageStop { reason: Some("content_filter".to_string()) }],
++                Some(other) => vec![LlmResponseChunk::StreamError { message: format!("upstream response incomplete: {other}") }],
++            }
++        },
+         Some("error") => vec![LlmResponseChunk::StreamError {
+             message: event
+                 .get("message")
+@@ -354,7 +381,7 @@
+ // Emits a final tool-call argument delta when Responses only supplies arguments at item end.
+ fn decode_responses_output_item_done(
+     event: &Value,
+-    state: &StreamTranslationState,
++    state: &mut StreamTranslationState,
+ ) -> Vec<LlmResponseChunk> {
+     let Some(item) = event.get("item").and_then(Value::as_object) else {
+         return Vec::new();
+@@ -368,17 +395,20 @@
+         .unwrap_or(0) as usize;
+     let arguments = item.get("arguments").and_then(Value::as_str);
+     if let Some(arguments) = arguments {
+-        let existing = state
+-            .tool_states
+-            .get(&index)
+-            .map(|tool| tool.arguments.as_str())
+-            .unwrap_or("");
+-        if !arguments.is_empty() && arguments != existing {
++        let existing = state.response_input_arguments.entry(index).or_default();
++        if !arguments.starts_with(existing.as_str()) {
++            return vec![LlmResponseChunk::StreamError {
++                message: "inconsistent Responses tool arguments at item completion".to_string(),
++            }];
++        }
++        let suffix = arguments[existing.len()..].to_string();
++        *existing = arguments.to_string();
++        if !suffix.is_empty() {
+             return vec![LlmResponseChunk::ToolCallDelta {
+                 index,
+                 id: None,
+                 name: None,
+-                arguments_delta: Some(arguments.to_string()),
++                arguments_delta: Some(suffix),
+             }];
+         }
+     }
+--- a/src/codecs/stream.rs
++++ b/src/codecs/stream.rs
+@@ -1,2 +1,3 @@
++// Modified by Switchyard Gateway: keep separate decoder argument state.
+ // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ // SPDX-License-Identifier: Apache-2.0
+@@ -48,4 +49,6 @@
+     pub(crate) text_block_index: Option<usize>,
+     pub(crate) text_block_started: bool,
++    // Decoder-side argument state is independent of the target encoder state.
++    pub(crate) response_input_arguments: BTreeMap<usize, String>,
+     pub(crate) emitted_content_block: bool,
+     pub(crate) tool_states: BTreeMap<usize, StreamToolState>,
+--- a/src/helpers.rs
++++ b/src/helpers.rs
+@@ -1,2 +1,3 @@
++// Modified by Switchyard Gateway: require native terminal stream events.
+ // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ // SPDX-License-Identifier: Apache-2.0
+@@ -200,6 +201,7 @@
+         ..StreamTranslationState::default()
+     };
+     let mut frame = String::new();
++    let mut terminal_seen = false;
+     let stream = Box::pin(try_stream! {
+         futures::pin_mut!(lines);
+         while let Some(line) = lines.next().await {
+@@ -213,7 +215,14 @@
+                     sse::SseFrame::Empty => {}
+                     sse::SseFrame::Done => break,
+                     sse::SseFrame::Data(value) => {
+-                        let normalized = codec.decode_event(&mut state, &value);
++                        terminal_seen |= source_terminal(source, &value);
++                        let mut normalized = codec.decode_event(&mut state, &value);
++                        // Anthropic's message_delta carries a reason but is not
++                        // terminal until message_stop. Do not release a Chat
++                        // success finish early; EOF must still become an error.
++                        if source == WireFormat::AnthropicMessages && value["type"] == "message_delta" {
++                            normalized.retain(|c| !matches!(c, crate::LlmResponseChunk::MessageStop { .. }));
++                        }
+                         yield LlmResponseStreamEvent::preserved(
+                             source_format.clone(),
+                             value,
+@@ -236,8 +245,35 @@
+             if let sse::SseFrame::Data(value) = parsed {
+-                let normalized = codec.decode_event(&mut state, &value);
++                terminal_seen |= source_terminal(source, &value);
++                let mut normalized = codec.decode_event(&mut state, &value);
++                // Anthropic's message_delta carries a reason but is not
++                // terminal until message_stop. Do not release a Chat
++                // success finish early; EOF must still become an error.
++                if source == WireFormat::AnthropicMessages && value["type"] == "message_delta" {
++                    normalized.retain(|c| !matches!(c, crate::LlmResponseChunk::MessageStop { .. }));
++                }
+                 yield LlmResponseStreamEvent::preserved(source_format, value, normalized);
+             }
++        }
++        if !terminal_seen {
++            yield LlmResponseStreamEvent::from(crate::LlmResponseChunk::StreamError {
++                message: "upstream connection interrupted: stream ended without a native terminal event".to_string(),
++            });
+         }
+     });
+     Ok(stream)
++}
++
++// A transport EOF/[DONE] is not a semantic completion. Inspect the native
++// source event, rather than a target encoder that may synthesize success.
++fn source_terminal(source: WireFormat, value: &Value) -> bool {
++    if value.get("error").is_some() || value.get("type").and_then(Value::as_str) == Some("error") {
++        return true;
++    }
++    match source {
++        WireFormat::OpenAiChat => value.get("choices").and_then(Value::as_array)
++            .is_some_and(|choices| choices.iter().any(|c| c.get("finish_reason").and_then(Value::as_str).is_some())),
++        WireFormat::OpenAiResponses => matches!(value.get("type").and_then(Value::as_str),
++            Some("response.completed" | "response.incomplete" | "response.failed")),
++        WireFormat::AnthropicMessages => value.get("type").and_then(Value::as_str) == Some("message_stop"),
++    }
+ }
+--- a/src/codecs/openai_chat/buffered.rs
++++ b/src/codecs/openai_chat/buffered.rs
+@@ -1,2 +1,3 @@
++// Modified by Switchyard Gateway: retain non-text tool results.
+ // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ // SPDX-License-Identifier: Apache-2.0
+@@ -110,14 +111,6 @@
+                     }
+                 }
+                 if role == Role::Tool {
+-                    let text = content
+-                        .iter()
+-                        .filter_map(|block| match block {
+-                            ContentBlock::Text { text } => Some(text.as_str()),
+-                            _ => None,
+-                        })
+-                        .collect::<Vec<_>>()
+-                        .join("\n");
+                     let tool_call_id = message
+                         .get("tool_call_id")
+                         .and_then(Value::as_str)
+@@ -127,7 +120,7 @@
+                         role: Role::User,
+                         content: vec![ContentBlock::ToolResult(ToolResult {
+                             tool_call_id,
+-                            content: vec![ContentBlock::Text { text }],
++                            content,
+                             is_error: None,
+                         })],
+                     });
+@@ -712,6 +705,15 @@
+                 "tool_call_id": result.tool_call_id,
+                 "content": text_from_blocks(&result.content, " "),
+             }));
++            // Chat tool results are text-only on strict providers. Preserve
++            // screenshot/file evidence as an adjacent user attachment message.
++            let attachments: Vec<_> = result.content.iter().filter(|b| !matches!(b, ContentBlock::Text { .. } | ContentBlock::Refusal { .. })).cloned().collect();
++            if !attachments.is_empty() {
++                out.push(json!({
++                    "role": "user",
++                    "content": encode_openai_content(&attachments, Role::User, diagnostics, policy)?,
++                }));
++            }
+         } else {
+             pending_content.push(block.clone());
+         }
+--- a/src/codecs/anthropic/buffered.rs
++++ b/src/codecs/anthropic/buffered.rs
+@@ -1,2 +1,3 @@
++// Modified by Switchyard Gateway: preserve nested tool results and image sources.
+ // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ // SPDX-License-Identifier: Apache-2.0
+@@ -551,7 +552,7 @@
+                 .and_then(Value::as_str)
+                 .unwrap_or_default()
+                 .to_string(),
+-            content: decode_tool_result_content(block.get("content").unwrap_or(&Value::Null)),
++            content: decode_anthropic_content(block.get("content").unwrap_or(&Value::Null), Role::User, generated_counter, _diagnostics, policy)?,
+             is_error: block.get("is_error").and_then(Value::as_bool),
+         })],
+         Some("image") => {
+@@ -575,36 +576,2 @@
+     })
+-}
+-
+-// Converts Anthropic tool-result content into text-like IR blocks.
+-fn decode_tool_result_content(value: &Value) -> Vec<ContentBlock> {
+-    match value {
+-        Value::String(text) => vec![ContentBlock::Text { text: text.clone() }],
+-        Value::Array(blocks) => {
+-            let mut text = Vec::new();
+-            for block in blocks {
+-                if let Some(block) = block.as_object() {
+-                    if block.get("type").and_then(Value::as_str) == Some("text") {
+-                        text.push(
+-                            block
+-                                .get("text")
+-                                .and_then(Value::as_str)
+-                                .unwrap_or_default()
+-                                .to_string(),
+-                        );
+-                    } else {
+-                        text.push(json_string(&Value::Object(block.clone())));
+-                    }
+-                }
+-            }
+-            vec![ContentBlock::Text {
+-                text: text.join(" "),
+-            }]
+-        }
+-        Value::Null => vec![ContentBlock::Text {
+-            text: String::new(),
+-        }],
+-        other => vec![ContentBlock::Text {
+-            text: json_string(other),
+-        }],
+-    }
+ }
+@@ -758,6 +725,20 @@
+                 )?;
+                 blocks.push(json!({"type": "text", "text": json_string(raw)}));
+             }
++            ContentBlock::ToolResult(result) => {
++                let content = if result.content.iter().all(|b| matches!(b, ContentBlock::Text { .. })) {
++                    Value::String(text_from_blocks(&result.content, " "))
++                } else {
++                    Value::Array(encode_anthropic_content_with_policy(&result.content, diagnostics, policy)?)
++                };
++                let mut item = json!({
++                    "type": "tool_result",
++                    "tool_use_id": sanitize_anthropic_tool_use_id(&result.tool_call_id),
++                    "content": content,
++                });
++                if let Some(is_error) = result.is_error { item["is_error"] = json!(is_error); }
++                blocks.push(item);
++            }
+             other => blocks.extend(encode_one_anthropic_block(other)),
+         }
+     }
+@@ -822,7 +803,11 @@
+         })],
+         ContentBlock::Image { source } => vec![match source {
+             ImageSource::Url { url, .. } => {
+-                json!({"type": "image", "source": {"type": "url", "url": url}})
++                if let Some((header, data)) = url.strip_prefix("data:").and_then(|u| u.split_once(";base64,")) {
++                    json!({"type":"image","source":{"type":"base64","media_type":header,"data":data}})
++                } else {
++                    json!({"type": "image", "source": {"type": "url", "url": url}})
++                }
+             }
+             ImageSource::Base64 { media_type, data } => json!({
+                 "type": "image",

@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <meta name="referrer" content="no-referrer">
+  <title>Switchyard · 路由控制台</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">跳至主内容</a>
+  <div class="shell" id="shell">
+    <aside>
+      <div class="brand"><span class="brand-mark" data-icon="brand"></span>Switchyard</div>
+      <nav aria-label="主导航">
+        <button data-tab="routes" aria-current="page"><span data-icon="layers"></span>供应商<span class="long">与模型</span></button>
+        <button data-tab="modes"><span data-icon="fork"></span>模式<span class="long">与接入</span></button>
+        <button data-tab="policy"><span data-icon="tune"></span><span class="long">路由</span>策略</button>
+        <button data-tab="logs"><span data-icon="activity"></span><span class="long">运行</span>日志</button>
+      </nav>
+      <div class="side-foot"><span data-icon="monitor"></span>本机网关<span id="edition-label"></span></div>
+    </aside>
+    <div class="workspace">
+      <header class="topbar">
+        <div class="status" role="status">
+          <span id="save-status" class="badge">连接中</span>
+          <span id="runtime-status" class="muted"></span>
+        </div>
+        <div class="actions">
+          <button id="refresh" class="icon-button quiet" aria-label="刷新状态" title="刷新状态" data-icon="refresh"></button>
+          <button id="discard" class="quiet" hidden>放弃草稿</button>
+          <button id="preview" class="primary" hidden>预览更改</button>
+          <button id="apply" class="primary" hidden>应用配置</button>
+        </div>
+      </header>
+      <main id="main" tabindex="-1">
+        <div id="notice" class="notice" role="status" hidden></div>
+        <div class="panel" id="unlock" hidden>
+          <label for="access">本机控制台访问码</label>
+          <p class="hint">使用启动终端里的专属链接，或输入项目目录下 .runtime/console/access.token 中的访问码。</p>
+          <div class="actions"><input type="password" id="access" autocomplete="off" spellcheck="false"><button class="primary" id="connect">连接</button></div>
+        </div>
+        <div id="loading" class="empty" role="status">正在读取本机配置…</div>
+        <div id="editor" hidden>
+          <div class="heading">
+            <div><h1 id="page-title"></h1><p id="page-description" class="muted"></p></div>
+            <button id="new-provider" hidden><span data-icon="plus"></span>接入供应商</button>
+          </div>
+          <section id="panel-routes" hidden aria-label="供应商与模型">
+            <div id="presets" class="panel">
+              <div class="line"><h2 id="preset-title">接入第一个供应商</h2><button id="cancel-presets" class="quiet" hidden>收起</button></div>
+              <p class="hint">选择连接方式，再查询模型或手填模型 ID。保存并应用后，即可从客户端调用。</p>
+              <div id="preset-list" class="preset-list"></div>
+              <p class="hint">账号或 OAuth 登录由供应商客户端完成。已有本地代理时，填写它的 API 地址和访问密钥。</p>
+            </div>
+            <div id="providers"></div>
+            <div id="routes-next" class="line section-foot" hidden>
+              <span class="hint">同组内数字越小越优先，故障冷却中的模型会排在后面。</span>
+              <button class="quiet" data-go="modes">选择接入模式<span data-icon="right"></span></button>
+            </div>
+            <details class="migration">
+              <summary>导入与导出配置</summary>
+              <p class="hint">导出已保存的 JSON，包含服务地址与模型配置，排除密钥。导入仅复用 ID、地址和协议均一致的本机凭据。</p>
+              <div class="actions">
+                <button id="import">导入配置</button><input id="import-file" type="file" accept=".json,application/json" hidden>
+                <button id="export">导出配置</button>
+              </div>
+              <p id="migration-status" role="status" hidden></p>
+            </details>
+          </section>
+          <section id="panel-modes" hidden aria-label="模式与接入">
+            <div class="panel access">
+              <div class="line"><h2>客户端接入</h2><span id="connection-state" class="badge"></span></div>
+              <div id="connection-values" class="grid two"></div>
+              <div class="line"><p id="connection-help" class="hint"></p><div id="default-test"></div></div>
+            </div>
+            <div class="panel">
+              <div class="line"><h2>默认模式</h2><label class="inline">版本<select id="edition"><option value="lite">Lite · 3 种模式</option><option value="full">Full · 5 种模式</option></select></label></div>
+              <p class="hint">默认模型 ID 始终跟随所选模式。也可复制下方 ID，在客户端固定使用某一种模式。</p>
+              <div id="mode-list" role="radiogroup" aria-label="默认模式"></div>
+              <div id="decision-settings" hidden></div>
+              <div class="line section-foot"><span id="test-hint" class="hint"></span><button class="quiet" data-go="policy">调整路由策略<span data-icon="right"></span></button></div>
+            </div>
+          </section>
+          <section id="panel-policy" hidden aria-label="路由策略">
+            <div id="settings"></div>
+            <section class="panel">
+              <h2>运行与恢复</h2>
+              <dl id="runtime-info"></dl>
+              <div class="line section-foot" id="stop-row" hidden>
+                <p class="hint">停止后保留配置和控制台，可再次应用来启动网关。</p>
+                <button id="stop" class="danger">停止网关</button>
+              </div>
+              <div class="line section-foot">
+                <p id="rollback-hint" class="hint"></p>
+                <button id="rollback" class="danger" disabled>回滚配置</button>
+              </div>
+            </section>
+          </section>
+          <section id="panel-logs" hidden aria-label="运行日志">
+            <div id="usage" class="panel usage"></div>
+            <div class="line log-tools">
+              <div class="segments" aria-label="日志类型" role="group">
+                <button id="requests-tab" aria-pressed="true">请求记录</button>
+                <button id="advisors-tab" aria-pressed="false">顾问日志</button>
+              </div>
+              <label class="inline">顾问脱敏<select id="privacy-filter">
+                <option value="all">全部</option><option value="hit">命中</option><option value="clean">已检查，未命中</option>
+                <option value="failed">失败已拦截</option><option value="disabled">未开启</option><option value="not_called">未调用</option><option value="unknown">未记录</option>
+              </select></label>
+            </div>
+            <p id="log-hint" class="hint"></p>
+            <div id="log-feedback" role="status" hidden></div>
+            <div id="logs"></div>
+          </section>
+          <footer><span id="updated-at"></span><span id="draft-hint"></span></footer>
+        </div>
+      </main>
+    </div>
+  </div>
+  <dialog id="modal" aria-labelledby="modal-title">
+    <div class="modal-header line">
+      <h2 id="modal-title"></h2>
+      <button id="modal-close" class="icon-button quiet" aria-label="关闭" data-icon="close"></button>
+    </div>
+    <div id="modal-body"></div>
+    <div id="modal-error" role="alert" class="notice error" hidden></div>
+    <div class="actions modal-footer">
+      <button id="modal-cancel" class="quiet">取消</button>
+      <button id="modal-confirm" class="primary">确认</button>
+    </div>
+  </dialog>
+  <noscript>请启用 JavaScript 以连接本地网关。</noscript>
+</body>
+</html>

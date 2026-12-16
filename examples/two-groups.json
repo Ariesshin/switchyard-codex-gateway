@@ -1,0 +1,23 @@
+{
+  "schema_version": 2,
+  "providers": [
+    {"id":"demo", "name":"示例服务商", "preset":"custom", "format":"openai_chat", "base_url":"https://example.test/v1"}
+  ],
+  "config": {
+    "schema_version": 1,
+    "policy": {
+      "default_tier": "efficient",
+      "max_total_attempts": 4,
+      "total_deadline_seconds": 120,
+      "allow_cross_tier_downgrade": false,
+      "retry_after_output_started": false,
+      "auto_cross_tier_fallback": false
+    },
+    "candidates": [
+      {"id":"mini", "channel":"demo", "model":"atlas-mini", "route":"direct-mini", "reference_price_model":"atlas-mini", "tier":"efficient", "enabled":true, "tool_calls":true, "input_modalities":["text"], "priority":10},
+      {"id":"pro", "channel":"demo", "model":"atlas-pro", "route":"direct-pro", "reference_price_model":"atlas-pro", "tier":"capable", "enabled":true, "tool_calls":true, "input_modalities":["text"], "priority":10}
+    ]
+  },
+  "runtime": {"default_route":"switchyard-policy"},
+  "deployment": {"edition":"lite", "managed_decision":false, "decision_endpoint":"http://127.0.0.1:8321"}
+}

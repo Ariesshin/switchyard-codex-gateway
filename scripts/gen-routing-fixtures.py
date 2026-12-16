@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""生成 stage_router 的分层路由验收请求体。
+"""生成 switchyard-policy 的四个合成 Chat 路由验收请求体。
 
-    ./scripts/gen-routing-fixtures.py [输出目录]      # 默认 /tmp
+    python3 scripts/gen-routing-fixtures.py [输出目录]  # 默认 .runtime/fixtures
 
 四个用例分别走四种判定路径：弃权回落到默认层 / 硬降级 / 打分升级 / 硬升级。
-每个用例的推导写在对应字典上方的注释里；完整判定规则见 README §7。
+每个用例的推导写在对应字典上方的注释里；本机离线测试见 docs/native.md。
 
-    curl -sS http://127.0.0.1:4000/v1/chat/completions \
-      -H 'Content-Type: application/json' --data-binary @/tmp/req_simple.json
+    .runtime/bin/switchyard-stage-policy /v1/chat/completions efficient < .runtime/fixtures/req_simple.json
 """
 import json
 import pathlib
 import sys
 
-OUT = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "/tmp")
+DEFAULT_OUT = pathlib.Path(__file__).resolve().parents[1] / '.runtime/fixtures'
+MODEL = 'switchyard-policy'
 
 
 def tc(call_id, name, args):
@@ -31,7 +31,7 @@ def tool_result(call_id, text):
 
 # ── simple：无工具活动 → 弃权 → 回落到 picker 默认层（efficient）───────────
 simple = {
-    "model": "switchyard",
+    "model": MODEL,
     "max_tokens": 64,
     "messages": [
         {"role": "user", "content": "把字符串 hello 变成大写，只回结果"},
@@ -41,9 +41,9 @@ simple = {
 # ── settled：测试通过 + 刚改过代码 + 无错误 → 硬降级到 efficient ───────────
 # tests_passed = true（"5 passed; 0 failed" 不触发失败计数）
 # recent_edit_count = 1，severity = 0
-# => 命中 should_deescalate => tier 显式记为 weak
+# => 命中 should_deescalate => tier 显式记为 efficient
 settled = {
-    "model": "switchyard",
+    "model": MODEL,
     "max_tokens": 64,
     "messages": [
         {"role": "user", "content": "把这行 typo 修掉然后跑一下测试。"},
@@ -63,7 +63,7 @@ settled = {
 # 窗口内某条 tool result 含 AssertionError   => severity = 0.7
 # raw = 0.10*(1.0 + 0 + 1.0 - 0) = 0.20 => conf = tanh(1.0) = 0.762 >= 0.5
 complex_a = {
-    "model": "switchyard",
+    "model": MODEL,
     "max_tokens": 128,
     "messages": [
         {"role": "system", "content": "You are a coding agent working in a Rust monorepo."},
@@ -100,7 +100,7 @@ complex_a = {
 
 # ── complex_b：critical 错误（OOM）→ 硬升级到 capable ─────────────────────
 complex_b = {
-    "model": "switchyard",
+    "model": MODEL,
     "max_tokens": 128,
     "messages": [
         {"role": "user", "content": "构建在 CI 上被杀了，查一下。"},
@@ -116,10 +116,12 @@ complex_b = {
 
 CASES = (("simple", simple), ("settled", settled), ("complex_a", complex_a), ("complex_b", complex_b))
 
-OUT.mkdir(parents=True, exist_ok=True)
-for name, payload in CASES:
-    path = OUT / f"req_{name}.json"
-    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    n_tc = sum(len(m.get("tool_calls") or []) for m in payload["messages"])
-    n_tr = sum(1 for m in payload["messages"] if m.get("role") == "tool")
-    print(f"{path}  messages={len(payload['messages'])}  tool_calls={n_tc}  tool_results={n_tr}")
+if __name__ == '__main__':
+    out = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_OUT
+    out.mkdir(parents=True, exist_ok=True)
+    for name, payload in CASES:
+        path = out / f"req_{name}.json"
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        n_tc = sum(len(m.get("tool_calls") or []) for m in payload["messages"])
+        n_tr = sum(1 for m in payload["messages"] if m.get("role") == "tool")
+        print(f"{path.name}  messages={len(payload['messages'])}  tool_calls={n_tc}  tool_results={n_tr}")

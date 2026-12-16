@@ -1,0 +1,11 @@
+--- a/src/client.rs
++++ b/src/client.rs
+@@ -96,6 +96,8 @@
+     pub fn new(model_configs: &[ModelConfig]) -> Result<Self> {
+         let client =
+             reqwest::Client::builder()
++                // Gateway change: send credentials and prompts to the chosen endpoint only.
++                .redirect(reqwest::redirect::Policy::none())
+                 .build()
+                 .map_err(|error| LlmClientError::Transport {
+                     source: Box::new(error),

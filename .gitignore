@@ -1,11 +1,32 @@
 # 密钥与本地运行产物：绝不入库
 .env
+.env.*
+!.env.example
+.runtime/
+.learnings/
+.venv/
+.DS_Store
+*.local.*
+*.bak*
+*.orig
+*~
+*.sqlite*
+*.db
+*.jsonl*
+*.pem
+*.key
+*.token
+*.safetensors
+*.gguf
+target/
+node_modules/
+dist/
 cliproxyapi/config.yaml
 logs/
 *.log
 *.pid
 
-# Python 运行产物（文档里的 fixtures 脚本会生成）
+# Python 运行产物
 __pycache__/
 *.pyc
 
@@ -15,5 +36,5 @@ __pycache__/
 **/auth.json
 
 # 例外：密钥检查/初始化脚本本身要入库
-!scripts/init-secrets.sh
 !scripts/check-no-secrets.sh
+!scripts/init-secrets.sh

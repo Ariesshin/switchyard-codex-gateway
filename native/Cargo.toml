@@ -1,0 +1,28 @@
+# native/build.py stages this workspace under .runtime/ with verified sources.
+[workspace]
+resolver = "3"
+members = ["switchyard-server-0.2.0", "switchyard-translation-0.2.0"]
+
+[package]
+name = "switchyard-stage-policy"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96.1"
+publish = false
+
+[[bin]]
+name = "switchyard-stage-policy"
+path = "stage-policy.rs"
+
+[dependencies]
+libsy = { package = "switchyard-libsy", version = "=0.2.0" }
+serde_json = "1"
+switchyard-protocol = "=0.2.0"
+switchyard-translation = "=0.2.0"
+
+[patch.crates-io]
+switchyard-llm-client = { path = "switchyard-llm-client-0.2.0" }
+switchyard-translation = { path = "switchyard-translation-0.2.0" }
+
+[profile.release]
+strip = "symbols"

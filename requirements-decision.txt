@@ -1,0 +1,7 @@
+# Direct PyPI pins for the optional Apple Silicon MLX runtime. Transitive
+# dependencies are resolved by pip. The engine Git commit is in decision-model.toml.
+mlx-vlm==0.7.10
+mlx==0.32.4
+transformers==5.21.0
+aiohttp==3.14.5
+huggingface-hub==2.3.0

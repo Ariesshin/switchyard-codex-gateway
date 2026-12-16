@@ -1,0 +1,42 @@
+# Managed Full can use these decisions on real requests. Installing it neither
+# starts a server nor changes the gateway. See docs/decision.md before opting in.
+# The [model] table is a release lock, not a user-selectable download source.
+[model]
+repository = "startlux-models/StartLux-Decision-v1.1-2B-Instant-MLX-4bit"
+revision = "c713b05d1a5b0486899e96364ad61d8b10258b6a"
+license = "CC-BY-NC-4.0"
+weight_file = "model.safetensors"
+weight_bytes = 2199971973
+weight_sha256 = "4a7b34dc1bcd8f9fc30e9e2146c252085ea3aa8febc402f74ace9f9187c52e22"
+folder = ".runtime/models/StartLux-Decision-v1.1-2B-Instant-MLX-4bit"
+engine_repository = "https://github.com/StartLuxLabs/StartLux-Decision.git"
+engine_revision = "a99977d9332decc9fb27a2488b4a83b533b6cd5f"
+engine_version = "1.1.0"
+engine_license = "Apache-2.0"
+
+[model.metadata_sha256]
+"LICENSE" = "41003d4a74749c0220e33dd415042164b5a1093ed401f36277234f772d22d3d0"
+"NOTICE" = "ec7d09e98f04667acf3a33358ee4e830f6ee3b41251af388035aec40d4e47fe2"
+"README.md" = "a72039cdb53d963f04b12ef63d09a9500eed3e45d29f4b92774af9ce7cc737d6"
+"chat_template.jinja" = "273d8e0e683b885071fb17e08d71e5f2a5ddfb5309756181681de4f5a1822d80"
+"config.json" = "7bc111c548b51b7d17077671be4aa80d50e027737b2a19ac59bd23496c6cc166"
+"decision_config.json" = "3bd3c0c3854b18be967c7a660d38b8340aa2b4c14648d8ce0260cd32f6e89c1a"
+"model.safetensors.index.json" = "a964daf7991374297ed0d957edbc87a335b599f55e0d9599967da75dc0447937"
+"preprocessor_config.json" = "27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516"
+"tokenizer.json" = "5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42"
+"tokenizer_config.json" = "49e2b6e395f959f077f1e992b338919c0d4a9732fc6e613995e06557f843500c"
+"video_preprocessor_config.json" = "7768af27c1fafa9cc9011c1dc20067e03f8915e03b63504550e11d5066986d13"
+
+[server]
+host = "127.0.0.1"
+port = 8321
+max_context_tokens = 2048
+max_inflight = 1
+max_images = 2
+max_image_pixels = 65536
+
+[memory]
+# MLX buffer limits, not total process memory.
+cache_mib = 64
+metal_limit_mib = 4096
+text_only = false
