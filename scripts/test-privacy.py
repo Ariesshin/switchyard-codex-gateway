@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from probability_router.privacy import (CHUNK_SIZE, MAX_RESPONSE_BYTES, PrivacyError,
                                         sanitize, validate_processor_url, _http_transport, _direct_http_transport)
 from probability_router.privacy_store import MappingStore
+from probability_router import privacy_store
 
 
 def answer(entities=None, **extra):
@@ -371,6 +372,36 @@ class PrivacyTests(unittest.TestCase):
             if process.is_alive():
                 process.kill()
                 process.join()
+
+    def test_sqlite_delayed_wakeup_spends_one_absolute_budget(self):
+        store = MappingStore(self.root)
+        blocker = sqlite3.connect(store.db_path)
+        self.addCleanup(blocker.close)
+        blocker.execute('BEGIN EXCLUSIVE')
+        now, sleeps = [10.0], []
+        def wake_late(seconds):
+            sleeps.append(seconds)
+            # The scheduler returns control after the original 50 ms deadline.
+            now[0] += .060
+        with patch.object(privacy_store, 'time') as clock:
+            clock.monotonic.side_effect = lambda: now[0]
+            clock.sleep.side_effect = wake_late
+            self.assert_code('privacy_deadline_exceeded', lambda: MappingStore(self.root, deadline=10.050))
+        self.assertEqual(sleeps, [.005])
+        blocker.rollback()
+        self.assertEqual(MappingStore(self.root).mapping_stats()['count'], 0)
+
+    def test_transient_sqlite_lock_recovers_without_duplicate_write(self):
+        store = MappingStore(self.root, deadline=time.monotonic() + 3)
+        blocker = sqlite3.connect(store.db_path)
+        self.addCleanup(blocker.close)
+        blocker.execute('BEGIN EXCLUSIVE')
+        with patch.object(privacy_store, 'time', wraps=time) as clock:
+            clock.sleep.side_effect = lambda _: blocker.rollback()
+            token = store.get_token('test', 'PERSON', 'Example')
+        clock.sleep.assert_called_once()
+        self.assertEqual(token, '[PERSON_0001]')
+        self.assertEqual(store.mapping_stats()['count'], 1)
 
     def test_existing_store_all_operations_respect_expired_budget(self):
         store = MappingStore(self.root, deadline=time.monotonic() + 5)

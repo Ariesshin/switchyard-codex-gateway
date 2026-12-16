@@ -457,25 +457,34 @@ class Integration(unittest.TestCase):
         self.assertEqual(len(set(self.routes())), 4)
 
     def test_decision_queue_wait_and_bounded_timeout(self):
-        self.gateway.decision_lock.acquire()
-        release = threading.Timer(.05, self.gateway.decision_lock.release)
-        release.start()
-        try:
+        # Start the real lock contention when the handler reaches the queue,
+        # not before the HTTP client and server threads have been scheduled.
+        self.gateway.total_timeout = 2.5
+        self.gateway.decision_timeout = 1.5
+        lock = self.gateway.decision_lock
+        lock.acquire()
+        release = threading.Timer(.05, lock.release)
+        def acquire(*, timeout):
+            release.start()
+            return lock.acquire(timeout=timeout)
+        with patch.object(self.gateway, 'decision_lock', wraps=lock) as gate:
+            gate.acquire.side_effect = acquire
             self.assertEqual(self.request('switchyard')[0], 200)
-        finally:
-            release.join()
+        release.join()
         event = json.loads(self.log.read_text().splitlines()[-1])
         self.assertGreater(event['decision_queue_ms'], 20)
         self.assertTrue(event['decision_called'])
-        self.assertEqual(event['decision_status'], 'model_choice')
+        self.assertEqual(event['decision_status'], 'model_choice', event.get('decision_error'))
         self.assertGreater(event['decision_call_ms'], 0)
         self.assertNotIn('decision_unavailable', event['errors'])
         self.gateway.decision_lock.acquire()
         count = len(self.decision.calls)
         self.gateway.decision_timeout = .7
         try:
-            with patch.object(gateway_module, 'DECISION_QUEUE_WAIT', .12):
+            with patch.object(gateway_module, 'DECISION_QUEUE_WAIT', .12), \
+                 patch.object(self.gateway, 'decision_lock', wraps=lock) as gate:
                 self.assertEqual(self.request('switchyard')[0], 200)
+                gate.acquire.assert_called_once_with(timeout=.12)
         finally:
             self.gateway.decision_lock.release()
         event = json.loads(self.log.read_text().splitlines()[-1])
@@ -525,14 +534,47 @@ class Integration(unittest.TestCase):
         self.assertEqual(self.routes(),['route-e-first','route-e-second'])
 
     def test_decision_busy_retries_within_deadline(self):
+        # Leave room for the configured two-second decision budget after the
+        # executor reserve. The default tiny fixture budget left only 100 ms
+        # for both HTTP requests after the 500 ms retry delay.
+        self.gateway.total_timeout = 3
         self.gateway.decision_timeout = 2
         self.decision.busy_count = 1
         status, _ = self.request('switchyard')
         self.assertEqual(status, 200)
         event = json.loads(self.log.read_text().splitlines()[-1])
-        self.assertEqual(event['decision_status'], 'model_choice')
+        self.assertEqual(event['decision_status'], 'model_choice', event.get('decision_error'))
         self.assertEqual(event['decision_busy_retries'], 1)
         self.assertEqual(len(self.decision.calls), 2)
+        self.assertLess(event['decision_call_ms'], self.gateway.decision_timeout * 1000)
+
+    def test_busy_retry_never_restarts_the_selection_budget(self):
+        handler = object.__new__(gateway_module.Handler)
+        handler.server = self.gateway
+        self.gateway.decision_timeout = 2
+        # A request budget of 800 ms leaves 600 ms after the executor reserve.
+        # Verify the exact remaining budget and a late wakeup without relying
+        # on the host scheduler to wake up inside a 100 ms window.
+        for wake, expected_calls in ((.5, 2), (.61, 1)):
+            now = [1.0]
+            record = {'errors': [], 'decision_called': False}
+            self.gateway.decision_retry_at = 0
+            answers = [ValueError('estimator_http_429'), {'raw_probabilities': {'capable': 0.01}}]
+            def advance(seconds):
+                self.assertEqual(seconds, .5)
+                now[0] += wake
+            with patch.object(gateway_module, 'time') as clock, \
+                 patch.object(gateway_module.direct_choice, 'evaluate', side_effect=answers) as call:
+                clock.monotonic.side_effect = lambda: now[0]
+                clock.sleep.side_effect = advance
+                choice = handler.decide({}, [], False, record, 1.8)
+            self.assertEqual(call.call_count, expected_calls)
+            self.assertAlmostEqual(call.call_args_list[0].kwargs['timeout'], .6)
+            if expected_calls == 2:
+                self.assertAlmostEqual(call.call_args_list[1].kwargs['timeout'], .1)
+                self.assertEqual((choice, record['decision_status']), ('efficient', 'model_choice'))
+            else:
+                self.assertEqual((choice, record['decision_error']), ('capable', 'decision_timeout'))
 
     def test_decision_http_failure_is_classified(self):
         self.decision.fail = True

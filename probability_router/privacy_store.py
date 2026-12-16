@@ -56,6 +56,29 @@ class _BudgetConnection(sqlite3.Connection):
     """Refresh lock budgets before every statement, not once per connection."""
     budget = None
 
+    def begin_mapping(self):
+        # SQLite's default busy handler counts requested sleep intervals, not
+        # elapsed time. A delayed wakeup must consume the *same* lock budget.
+        # Only retry setup statements, never a write or an in-flight transaction.
+        expires = time.monotonic() + 5.0  # independent cap for callers with no deadline
+        super().execute('PRAGMA busy_timeout=0')
+        for statement in ('PRAGMA foreign_keys=ON', 'PRAGMA journal_mode=DELETE',
+                          'PRAGMA synchronous=FULL', 'BEGIN IMMEDIATE'):
+            while True:
+                self.budget()
+                if time.monotonic() >= expires:
+                    raise PrivacyError('privacy_store_unavailable')
+                try:
+                    super().execute(statement)
+                    break
+                except sqlite3.OperationalError as error:
+                    if (getattr(error, 'sqlite_errorcode', 0) & 0xff) != sqlite3.SQLITE_BUSY:
+                        raise
+                    remaining = min(self.budget(), expires - time.monotonic())
+                    if remaining > 0:
+                        time.sleep(min(.005, remaining))
+        self.budget()
+
     def _prepare(self):
         remaining = self.budget()
         # Round up a millisecond so a lock timeout cannot precede our deadline
@@ -259,14 +282,11 @@ class MappingStore:
                     raise PrivacyError('privacy_store_key_invalid')
             finally:
                 os.close(fd)
-            conn = sqlite3.connect(str(self.db_path), timeout=min(5.0, self._remaining()),
+            conn = sqlite3.connect(str(self.db_path), timeout=0,
                                    isolation_level=None, factory=_BudgetConnection)
             conn.budget = self._remaining
             conn.set_progress_handler(lambda: int(self.deadline is not None and time.monotonic() >= self.deadline), 100)
-            conn.execute('PRAGMA foreign_keys=ON')
-            conn.execute('PRAGMA journal_mode=DELETE')
-            conn.execute('PRAGMA synchronous=FULL')
-            conn.execute('BEGIN IMMEDIATE')
+            conn.begin_mapping()
             yield conn
             self._remaining()
             conn.commit()
