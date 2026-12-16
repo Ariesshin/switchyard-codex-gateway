@@ -8,20 +8,23 @@ import sys
 import tempfile
 import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+import shutil
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from probability_router import supervisor
+from probability_router.loopback import LoopbackHTTPServer
 
 
 # All three stand-ins reject ambient credentials and check the CLI they actually received.
 SERVICE = '''
 import json, os, sys
 from pathlib import Path
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
+from loopback import LoopbackHTTPServer
 role = sys.argv[1]
 args = sys.argv[2:]
 root = Path.cwd()
@@ -78,7 +81,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-HTTPServer(('127.0.0.1', port), Handler).serve_forever()
+LoopbackHTTPServer(('127.0.0.1', port), Handler).serve_forever()
 '''
 
 
@@ -109,6 +112,7 @@ class Lifecycle(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
+        shutil.copyfile(ROOT / 'probability_router/loopback.py', self.root / 'loopback.py')
         os.environ['SUPERVISOR_PARENT_ONLY'] = 'TEST_ONLY_PRIVATE_VALUE'
         self.addCleanup(os.environ.pop, 'SUPERVISOR_PARENT_ONLY')
         command = '#!/bin/sh\nexec ' + shlex.quote(sys.executable) + ' -B service.py '
@@ -129,7 +133,7 @@ class Lifecycle(unittest.TestCase):
         self.addCleanup(self.manager.close)
 
     def listener(self, port):
-        server = HTTPServer(('127.0.0.1', port), External)
+        server = LoopbackHTTPServer(('127.0.0.1', port), External)
         server.probes = 0
         server.body = b'{"status":"ok"}'
         thread = threading.Thread(target=server.serve_forever, args=(.02,), daemon=True)

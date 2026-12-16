@@ -12,10 +12,11 @@ import sys
 import tempfile
 import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from probability_router.gateway import Gateway
+from probability_router.loopback import ThreadingLoopbackServer
 
 CHAT = '/v1/chat/completions'
 RESPONSES = '/v1/responses'
@@ -142,7 +143,7 @@ class EmptyResponseRegression(unittest.TestCase):
         self.stack = contextlib.ExitStack()
         self.addCleanup(self.stack.close)
         temp = self.stack.enter_context(tempfile.TemporaryDirectory())
-        self.backend = self.stack.enter_context(serving(ThreadingHTTPServer(('127.0.0.1', 0), Backend)))
+        self.backend = self.stack.enter_context(serving(ThreadingLoopbackServer(('127.0.0.1', 0), Backend)))
         self.backend.calls = []
         self.backend.chunked = False
         candidates = [{'id': name, 'route': name, 'model': name, 'tier': 'efficient', 'priority': i,

@@ -10,7 +10,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST = '127.0.0.1'
@@ -111,9 +111,11 @@ class PublicFlow(unittest.TestCase):
         sys.path.insert(0, str(cls.source))
         try:
             from probability_router import console
+            from probability_router.loopback import LoopbackHTTPServer
             if console.ROOT != cls.source:
                 raise RuntimeError('Run this test as a standalone script')
             cls.module = console
+            cls.fixture_server = LoopbackHTTPServer
         finally:
             sys.path.pop(0)
 
@@ -129,8 +131,8 @@ class PublicFlow(unittest.TestCase):
         root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=ROOT / '.runtime'))).resolve()
         shutil.copytree(self.source, root, dirs_exist_ok=True)
         self.transcript = root / '.runtime/synergy-advisor-transcript.jsonl'
-        self.chat = self.serve(HTTPServer((HOST, 0), Chat))
-        self.decision = self.serve(HTTPServer((HOST, 0), SystemOne))
+        self.chat = self.serve(self.fixture_server((HOST, 0), Chat))
+        self.decision = self.serve(self.fixture_server((HOST, 0), SystemOne))
         self.chat.calls, self.decision.calls, self.decision.probes = [], [], []
         self.chat.unavailable = None
         self.decision.ready, self.decision.choice = True, 'efficient'

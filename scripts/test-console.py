@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from probability_router.console import Console, Store
+from probability_router.gateway import Gateway
 
 
 class SimulatedGateway:
@@ -85,6 +86,23 @@ class WebTests(unittest.TestCase):
 
     def save(self, body):
         return {'revision': self.request('/api/save', body)['revision'], 'confirm': True}
+
+    def test_console_and_gateway_bind_without_host_resolution(self):
+        config = self.configured()['config']
+        with patch('socket.getfqdn', side_effect=AssertionError('unexpected reverse lookup')), \
+             patch('socket.gethostbyaddr', side_effect=AssertionError('unexpected DNS query')):
+            with Console(('127.0.0.1', 0), self.store) as admin, \
+                 Gateway(('127.0.0.1', 0), config, edition='lite') as gateway:
+                for listener in (admin, gateway):
+                    self.assertEqual(listener.server_name, '127.0.0.1')
+                    self.assertGreater(listener.server_port, 0)
+                    self.assertEqual(listener.socket.getsockname(), ('127.0.0.1', listener.server_port))
+                    self.assertTrue(listener.daemon_threads)
+                self.assertEqual(admin.origin, f'http://127.0.0.1:{admin.server_port}')
+
+    def test_gateway_rejects_non_loopback_binding(self):
+        with self.assertRaisesRegex(ValueError, 'http_requires_ipv4_loopback'):
+            Gateway(('0.0.0.0', 0), self.configured()['config'], edition='lite')
 
     def test_no_config_needed_before_first_visit(self):
         state = self.request()

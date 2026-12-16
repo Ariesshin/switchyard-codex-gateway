@@ -1,5 +1,5 @@
 """Exercise provider discovery, key binding and the compiler without public network access."""
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 from pathlib import Path
 import secrets
@@ -14,6 +14,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from probability_router import catalog
+from probability_router.loopback import ThreadingLoopbackServer
 
 
 class Directory(BaseHTTPRequestHandler):
@@ -115,7 +116,7 @@ class Catalog(unittest.TestCase):
                 self.assertEqual(result.returncode, 0)
 
     def test_discovery_headers_no_redirects_and_no_reflected_key(self):
-        server = ThreadingHTTPServer(('127.0.0.1',0), Directory)
+        server = ThreadingLoopbackServer(('127.0.0.1',0), Directory)
         server.marker, server.hits = self.key, []
         t = threading.Thread(target=server.serve_forever, args=(.02,), daemon=True)
         t.start(); self.addCleanup(server.server_close); self.addCleanup(server.shutdown)

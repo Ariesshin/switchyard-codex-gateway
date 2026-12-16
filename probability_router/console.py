@@ -11,12 +11,13 @@ import subprocess
 import sys
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
 from . import catalog, runtime_config
 from .advisor_log import read_logs
 from .config_transaction import atomic
 from .core import strict_json
+from .loopback import ThreadingLoopbackServer
 from .metrics import recent
 from .privacy import sanitize
 from .privacy_store import PrivacyError
@@ -172,9 +173,7 @@ class Store:
             raise catalog.Invalid('未知操作。')
 
 
-class Console(ThreadingHTTPServer):
-    daemon_threads = True
-
+class Console(ThreadingLoopbackServer):
     def __init__(self, address, store, token=None):
         if address[0] != '127.0.0.1':
             raise ValueError('console_requires_ipv4_loopback')

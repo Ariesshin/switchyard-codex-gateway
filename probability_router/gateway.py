@@ -13,13 +13,14 @@ import threading
 import time
 import tomllib
 import uuid
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 from . import advisor_budget, advisor_call, advisor_choice, advisor_transcript, direct_choice, pools
 from .core import strict_json
 from .compaction import is_compaction, stream_content
 from .images import validate_images
+from .loopback import ThreadingLoopbackServer
 from .transport import validate_endpoint
 from . import runtime_config, stage_policy
 from .runtime_config import DECISION_ROUTE, DEFAULT_ALIAS, FULL_ONLY_ROUTES, LITE_ROUTES, ROUTES, SYNERGY_MODEL
@@ -573,9 +574,7 @@ def merge_usage(previous, update):
     return result
 
 
-class Gateway(ThreadingHTTPServer):
-    daemon_threads = True
-
+class Gateway(ThreadingLoopbackServer):
     def __init__(self, address, config, backend='http://127.0.0.1:4001',
                  decision_endpoint='http://127.0.0.1:8321', decision_log='logs/decisions.jsonl',
                  first_byte_timeout=60, total_timeout=300, decision_timeout=30,

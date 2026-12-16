@@ -13,12 +13,13 @@ import threading
 import time
 import unittest
 from unittest.mock import patch
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from probability_router.gateway import Gateway, THRESHOLD, task_state, completion_reason
 import probability_router.gateway as gateway_module
 from probability_router import runtime_config
+from probability_router.loopback import ThreadingLoopbackServer
 from probability_router.compaction import COMPACTION_INSTRUCTION, is_compaction
 
 
@@ -201,12 +202,12 @@ class Integration(unittest.TestCase):
         self.stack = contextlib.ExitStack()
         self.addCleanup(self.stack.close)
         self.temp = self.stack.enter_context(tempfile.TemporaryDirectory())
-        self.backend = self.stack.enter_context(serving(ThreadingHTTPServer(('127.0.0.1', 0), FakeBackend)))
+        self.backend = self.stack.enter_context(serving(ThreadingLoopbackServer(('127.0.0.1', 0), FakeBackend)))
         self.backend.calls, self.backend.behaviors = [], {}
         self.backend.release = threading.Event()
         self.backend.advisor_status = 200
         self.addCleanup(self.backend.release.set)
-        self.decision = self.stack.enter_context(serving(ThreadingHTTPServer(('127.0.0.1', 0), FakeDecision)))
+        self.decision = self.stack.enter_context(serving(ThreadingLoopbackServer(('127.0.0.1', 0), FakeDecision)))
         self.decision.calls, self.decision.probability, self.decision.fail = [], .01, False
         candidates = []
         for name, tier in [('e-first', 'efficient'), ('e-second', 'efficient'), ('c-first', 'capable'), ('c-second', 'capable')]:
